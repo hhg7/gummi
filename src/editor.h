@@ -44,6 +44,8 @@
 typedef struct _GuEditor GuEditor;
 
 struct _GuEditor {
+    guint serial; // unique to this editor for the run, never reused; from 1
+
     /* File related members */
     gint workfd;
     gchar* fdname;

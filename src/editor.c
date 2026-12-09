@@ -60,7 +60,10 @@ const gchar style[][3][20] = {
 };
 
 GuEditor* editor_new (GuMotion* mc) {
+    static guint serials = 0; // editors created so far, on the main thread only
     GuEditor* ec = g_new0 (GuEditor, 1);
+
+    ec->serial = ++serials;
 
     /* File related member initialization */
     ec->workfd = -1;

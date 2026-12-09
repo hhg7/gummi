@@ -112,6 +112,13 @@ GummiGui* gui_init (GtkBuilder* builder) {
         GTK_CHECK_MENU_ITEM (gtk_builder_get_object (builder, "menu_rightpane"));
     g->statusid =
         gtk_statusbar_get_context_id (GTK_STATUSBAR (g->statusbar), "Gummi");
+
+    /*Hidden until the first compile, so that a new window does not claim a
+    state it has not reached. The status bar is no-show-all in gummi.glade,
+    so the label is shown explicitly by statusbar_set_compile_state().*/
+    g->compilelabel = GTK_LABEL (gtk_label_new (NULL));
+    gtk_box_pack_end (GTK_BOX (g->statusbar), GTK_WIDGET (g->compilelabel),
+                      FALSE, FALSE, 0);
     g->recent[0] =
         GTK_MENU_ITEM (gtk_builder_get_object (builder, "menu_recent1"));
     g->recent[1] =
@@ -284,6 +291,10 @@ void on_tab_notebook_switch_page (GtkNotebook *notebook, GtkWidget *nbpage, int 
     slog (L_DEBUG, "Switched to environment at page %d\n", pagenr);
     /* Kill typesetter command */
     motion_kill_typesetter(gummi->motion);
+
+    /*The indicator described the tab being left. previewgui_reset() below
+    compiles the new tab, which sets the indicator again.*/
+    statusbar_set_compile_state (COMPILE_UNKNOWN);
 
     /* set the active tab/editor pointers */
     tabmanager_set_active_tab (pagenr);
@@ -987,6 +998,106 @@ void statusbar_set_message (const gchar *message) {
 gboolean statusbar_del_message (void* user) {
     gtk_statusbar_pop (GTK_STATUSBAR (gui->statusbar), gui->statusid);
     return FALSE;
+}
+
+/*Show state on the compile indicator, naming the typesetter of the run.
+
+Runs on the main thread only: the compile thread reaches it through
+statusbar_queue_compile_state(). The typesetter's name is
+gui->compiletypesetter, which on_compile_state() takes from the run itself, so
+changing the typesetter in Preferences during a run does not relabel it. The colors are the GNOME HIG
+palette's Yellow 2, Green 3, Red 3 and Light 4, each with the text color (black
+or white) that reads on it.*/
+void statusbar_set_compile_state (GuCompileState state) {
+    const gchar* typesetter = gui->compiletypesetter ? gui->compiletypesetter
+                                                     : "";
+    const gchar* background = NULL;
+    const gchar* foreground = NULL;
+    gchar* text = NULL;
+    gchar* markup = NULL;
+
+    switch (state) {
+        case COMPILE_RUNNING:
+            background = "#f6d32d";
+            foreground = "#000000";
+            text = g_strdup_printf (_("Compiling with %s…"), typesetter);
+            break;
+        case COMPILE_OK:
+            background = "#33d17a";
+            foreground = "#000000";
+            text = g_strdup_printf (_("Compiled with %s"), typesetter);
+            break;
+        case COMPILE_FAILED:
+            background = "#e01b24";
+            foreground = "#ffffff";
+            text = g_strdup_printf (_("%s reported errors"), typesetter);
+            break;
+        case COMPILE_NOT_STARTED:
+            background = "#c0bfbc";
+            foreground = "#000000";
+            text = g_strdup (_("Not compiled: no \\documentclass"));
+            break;
+        case COMPILE_UNKNOWN:
+            gtk_widget_hide (GTK_WIDGET (gui->compilelabel));
+            return;
+    }
+
+    /*The spaces pad the colored block, since a Pango span has no padding.*/
+    markup = g_markup_printf_escaped (
+            "<span background=\"%s\" foreground=\"%s\">  %s  </span>",
+            background, foreground, text);
+    gtk_label_set_markup (gui->compilelabel, markup);
+    gtk_widget_show (GTK_WIDGET (gui->compilelabel));
+
+    g_free (markup);
+    g_free (text);
+}
+
+/*A compile indicator update on its way from the compile thread.*/
+typedef struct {
+    guint serial; // GuEditor.serial of the tab compiled
+    GuCompileState state;
+    gchar* typesetter; // owned; NULL except with COMPILE_RUNNING
+} GuCompileReport;
+
+/*Show a queued update, unless its tab is no longer the active one.
+
+The update may have been queued just before a tab switch and run just after
+it, and it then describes the tab that was left; the new tab's own run sets the
+indicator. Idle callbacks run in the order they were queued, so of one tab's
+updates the latest is shown last. The tab is named by its editor's serial
+rather than its address, which a tab opened after the compiled one closed
+could reuse.*/
+static gboolean on_compile_state (gpointer data) {
+    GuCompileReport* report = data;
+    GuEditor* active = gummi_get_active_editor ();
+
+    if (active != NULL && report->serial == active->serial) {
+        if (report->typesetter) {
+            g_free (gui->compiletypesetter);
+            gui->compiletypesetter = report->typesetter;
+            report->typesetter = NULL;
+        }
+        statusbar_set_compile_state (report->state);
+    }
+    g_free (report->typesetter);
+    g_free (report);
+    return G_SOURCE_REMOVE;
+}
+
+/*Set the compile indicator to state for ec's run, from any thread.
+
+typesetter names the program, for COMPILE_RUNNING only; NULL otherwise. The
+update waits for the main loop and is dropped if ec is not then the active
+tab, as on_compile_state() explains.*/
+void statusbar_queue_compile_state (GuEditor* ec, GuCompileState state,
+                                    const gchar* typesetter) {
+    GuCompileReport* report = g_new0 (GuCompileReport, 1);
+
+    report->serial = ec->serial;
+    report->state = state;
+    report->typesetter = g_strdup (typesetter);
+    gdk_threads_add_idle (on_compile_state, report);
 }
 
 /**
