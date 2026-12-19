@@ -201,6 +201,7 @@ gboolean latex_update_pdffile (GuLatex* lc, GuEditor* ec, gboolean modified,
     }
 
     g_free (command);
+    g_free (curdir);
 
     return cerrors == 0;
 }
