@@ -141,15 +141,23 @@ void motion_kill_typesetter (GuMotion* m) {
     }
 }
 
+/*Ask the compile thread for a run.
+
+The request is kept in compile_pending until the thread takes it. A bare
+g_cond_signal() reaches only a thread already waiting, so a request made
+during a run was lost: opening several files at once compiled the first and
+never the active one. signal_mutex is held only briefly by the thread, which
+releases it while it waits or compiles, so the main thread does not block on
+it.*/
 gboolean motion_do_compile (gpointer user) {
     L_F_DEBUG;
     GuMotion* mc = GU_MOTION (user);
 
-    if (!g_mutex_trylock (&mc->signal_mutex)) goto ret;
+    g_mutex_lock (&mc->signal_mutex);
+    mc->compile_pending = TRUE;
     g_cond_signal (&mc->compile_cv);
     g_mutex_unlock (&mc->signal_mutex);
 
-ret:
     return (config_value_as_str_equals ("Compile", "scheme", "real_time"));
 }
 
@@ -159,6 +167,7 @@ gpointer motion_compile_thread (gpointer data) {
     GuEditor* editor = NULL;
     GuLatex* latex = NULL;
     gboolean precompile_ok = FALSE;
+    gboolean modified = FALSE;
     gboolean ran = FALSE;
     gboolean compile_ok = FALSE;
     GuCompileState state = COMPILE_OK;
@@ -167,15 +176,17 @@ gpointer motion_compile_thread (gpointer data) {
     latex = gummi_get_latex ();
 
     while (TRUE) {
-        if (!g_mutex_trylock (&mc->compile_mutex)) continue;
+        g_mutex_lock (&mc->signal_mutex);
         slog (L_DEBUG, "Compile thread sleeping...\n");
-        g_cond_wait (&mc->compile_cv, &mc->compile_mutex);
+        while (!mc->compile_pending)
+            g_cond_wait (&mc->compile_cv, &mc->signal_mutex);
+        mc->compile_pending = FALSE;
+        g_mutex_unlock (&mc->signal_mutex);
         slog (L_DEBUG, "Compile thread awoke.\n");
 
-        if (!(editor = gummi_get_active_editor ())) {
-            g_mutex_unlock (&mc->compile_mutex);
-            continue;
-        }
+        /*Held through the run, so that previewgui_refresh() does not load a
+        PDF being written.*/
+        g_mutex_lock (&mc->compile_mutex);
         if (!mc->keep_running) {
             g_mutex_unlock (&mc->compile_mutex);
             g_thread_exit (NULL);
@@ -186,10 +197,22 @@ gpointer motion_compile_thread (gpointer data) {
             continue;
         }
 
+        /*The active editor, its text and modified_since_compile are taken
+        together under the GDK lock, which the main thread holds when it
+        switches tabs or edits. A switch or edit after this point sets the
+        flag again for the next run; the flag used to be cleared when the run
+        ended, which lost a tab switched to during the run.*/
         gdk_threads_enter ();
+        if (!(editor = gummi_get_active_editor ())) {
+            gdk_threads_leave ();
+            g_mutex_unlock (&mc->compile_mutex);
+            continue;
+        }
         editortext = latex_update_workfile (editor);
         precompile_ok = latex_precompile_check (editortext);
         g_free (editortext);
+        modified = latex->modified_since_compile;
+        if (precompile_ok) latex->modified_since_compile = FALSE;
         gdk_threads_leave ();
 
         if (!precompile_ok) {
@@ -200,7 +223,7 @@ gpointer motion_compile_thread (gpointer data) {
         }
 
         g_atomic_int_set (&mc->typesetter_killed, 0);
-        compile_ok = latex_update_pdffile (latex, editor, &ran);
+        compile_ok = latex_update_pdffile (latex, editor, modified, &ran);
 
         /*A run that a tab switch or close killed has no result to show.*/
         if (ran && g_atomic_int_get (&mc->typesetter_killed))

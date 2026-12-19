@@ -156,19 +156,21 @@ void latex_analyse_errors (GuLatex* lc) {
     g_regex_unref (match_str);
 }
 
-/*Run the typesetter on ec if the document changed since the last run.
+/*Run the typesetter on ec if modified, that is if the document changed since
+the last run; the caller takes and clears latex->modified_since_compile.
 
 *ran tells the caller whether the typesetter ran; the return value is whether
 it succeeded, or the last run's result when it did not run. The status bar's
 compile indicator is set to running here, once the run is certain, so it never
 shows a run for a document that was not compiled.*/
-gboolean latex_update_pdffile (GuLatex* lc, GuEditor* ec, gboolean* ran) {
+gboolean latex_update_pdffile (GuLatex* lc, GuEditor* ec, gboolean modified,
+                               gboolean* ran) {
     static glong cerrors = 0;
     gchar* basename = ec->basename;
     gchar* filename = ec->filename;
 
     *ran = FALSE;
-    if (!lc->modified_since_compile) return cerrors == 0;
+    if (!modified) return cerrors == 0;
 
     const gchar* typesetter = config_get_string ("Compile", "typesetter");
     if (!external_exists (typesetter)) {
@@ -192,7 +194,6 @@ gboolean latex_update_pdffile (GuLatex* lc, GuEditor* ec, gboolean* ran) {
     gchar* coutput = (gchar*)cresult.second;
 
     lc->compilelog = latex_analyse_log (coutput, filename, basename);
-    lc->modified_since_compile = FALSE;
 
     /* find error line */
     if (cerrors && (g_utf8_strlen (lc->compilelog, -1) != 0)) {

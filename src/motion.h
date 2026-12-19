@@ -46,6 +46,7 @@ struct _GuMotion {
     GMutex compile_mutex;
     GThread* compile_thread;
     GCond compile_cv;
+    gboolean compile_pending; // a compile was asked for; under signal_mutex
     pid_t* typesetter_pid;
     gint typesetter_killed; // 1 once motion_kill_typesetter() stops a run; g_atomic_int_*
 
