@@ -1,6 +1,42 @@
 # Gummi
 The simple LaTeX editor
 
+### About this branch
+
+This `personal` branch of [hhg7/gummi](https://github.com/hhg7/gummi) is Gummi 0.8.3 with local changes. The branch `master` tracks upstream [alexandervdm/gummi](https://github.com/alexandervdm/gummi) unchanged.
+
+Gummi 0.8.3 does not build on current distributions without fixes, so the first three commits are patches that Debian's gummi 0.8.3+really0.8.3-6 package applies:
+
+- Build against gtksourceview-4 (Martin Dosch, upstream pull request [#193](https://github.com/alexandervdm/gummi/pull/193))
+- Build with gcc 15 (Petr Gajdos, for openSUSE; upstream issue [#197](https://github.com/alexandervdm/gummi/issues/197))
+- Fix minor spelling mistakes (Nilesh Patra, Debian)
+
+The remaining commits change Gummi's behavior:
+
+- **Search wrap:** Find continues from the other end of the document when it reaches the end, without the "Bottom reached, search from top?" dialog. Whole-word searches no longer skip matches next to a rejected one.
+- **Compile indicator:** the status bar shows whether a compile is running, succeeded, or reported errors.
+- **Reload on external change:** when another program changes an open file, Gummi offers to reload it, keeping the cursor on the same line, and it reports a file that another program deleted. Autosave does not overwrite another program's change until you have answered. Gummi compares the file's contents, not its modification time, so `touch` raises no question.
+- **Toggle comment:** Edit > Toggle Comment (Ctrl+/) puts `%` in column 0 of every selected line, or removes it when every selected line is already a comment. A selection that mixes comments and other lines is commented, so its comment lines get a second `%`. One Ctrl+Z undoes it.
+- **Saved tab marked saved:** saving a tab other than the active one, as autosave and a tab's close button do, no longer marks the active tab as saved. Autosave used to skip the active tab's edits after that, and closing it did not ask to save them.
+- **ISO-8859-1 files:** a file that is not in the locale's encoding loads as ISO-8859-1 without stray text after its end.
+- **Failed saves:** a save that cannot write the file says so and leaves the tab unsaved. Closing a tab or quitting stops instead of discarding the text.
+- **Save As from a background tab:** closing a never-saved background tab and saving it gives the new name to that tab; it used to rename the active tab.
+- **Compile at startup:** opening several files compiles the active one; a compile requested while another runs is no longer lost.
+
+To build and install it on Ubuntu or Debian:
+
+```sh
+sudo apt install --no-install-recommends autoconf automake intltool libgtk-3-dev \
+	libgtksourceview-4-dev libgtkspell3-3-dev libpoppler-glib-dev \
+	libsynctex-dev libglib2.0-dev
+./autogen.sh
+./configure --prefix=/usr/local
+make
+sudo make install
+```
+
+The sections below are upstream's README.
+
 [![Version](https://img.shields.io/github/release/alexandervdm/gummi.svg?maxAge=360)](https://github.com/alexandervdm/gummi/releases)
 [![License](https://img.shields.io/github/license/alexandervdm/gummi.svg?maxAge=360000)](https://github.com/alexandervdm/gummi/blob/master/COPYING)
 
