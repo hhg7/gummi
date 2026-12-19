@@ -155,8 +155,11 @@ void on_menu_close_activate (GtkWidget *widget, void* user) {
 
     gint ret = check_for_save (tab->editor);
 
-    if (GTK_RESPONSE_YES == ret)
-        gui_save_file (tab, FALSE);
+    /*A save that did not happen keeps the tab open, so that its text is not
+    lost.*/
+    if (GTK_RESPONSE_YES == ret) {
+        if (!gui_save_file (tab, FALSE)) return;
+    }
     else if (GTK_RESPONSE_CANCEL == ret || GTK_RESPONSE_DELETE_EVENT == ret)
         return;
 
@@ -185,11 +188,15 @@ gboolean on_menu_quit_activate (void) {
         gtk_notebook_set_current_page(gui->tabmanagergui->notebook, i);
         tabmanager_set_active_tab (i);
 
+        /*A save that did not happen cancels the quit, like Cancel, so that
+        no text is lost; either way the compile thread runs again.*/
         gint ret = check_for_save (g_active_editor);
-        if (GTK_RESPONSE_YES == ret)
-            gui_save_file (g_active_tab, FALSE);
-        else if (GTK_RESPONSE_CANCEL == ret || GTK_RESPONSE_DELETE_EVENT == ret)
+        if ((GTK_RESPONSE_YES == ret && !gui_save_file (g_active_tab, FALSE))
+                || GTK_RESPONSE_CANCEL == ret
+                || GTK_RESPONSE_DELETE_EVENT == ret) {
+            motion_resume_compile_thread (gummi->motion);
             return TRUE;
+        }
     }
 
     // stop compile thread

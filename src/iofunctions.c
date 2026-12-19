@@ -122,8 +122,13 @@ cleanup:
     g_free (text);
 }
 
-void iofunctions_save_file (GuIOFunc* io, gchar* filename, gchar *text) {
+/*Write text, which this takes over, to filename in the locale's encoding.
+Returns FALSE, with error set, if the file was not written.*/
+gboolean iofunctions_save_file (GuIOFunc* io, gchar* filename, gchar *text,
+                                GError** error) {
     gchar* status = NULL;
+    gboolean written = FALSE;
+    GError* err = NULL;
 
     status = g_strdup_printf (_("Saving %s..."), filename);
     statusbar_set_message (status);
@@ -136,8 +141,21 @@ void iofunctions_save_file (GuIOFunc* io, gchar* filename, gchar *text) {
 
     /*The caller marks the saved buffer unmodified: it knows which tab text
     came from, and autosave and closing a tab save tabs other than the
-    active one.*/
+    active one. The extra reference keeps savecontext, which the handler
+    releases, until its result has been read.*/
+    g_object_ref (savecontext);
     g_signal_emit_by_name (io->sig_hook, "document-write", savecontext);
+    written = GPOINTER_TO_INT (g_object_get_data (savecontext, "written"));
+    err = g_object_get_data (savecontext, "error");
+    if (!written) {
+        if (err)
+            g_propagate_error (error, g_error_copy (err));
+        else
+            g_set_error_literal (error, G_FILE_ERROR, G_FILE_ERROR_FAILED,
+                                 _("The file was not written."));
+    }
+    g_object_unref (savecontext);
+    return written;
 }
 
 void iofunctions_real_save_file (GObject* hook, GObject* savecontext) {
@@ -157,9 +175,11 @@ void iofunctions_real_save_file (GObject* hook, GObject* savecontext) {
     if (filename != NULL) {
         if (! (result = g_file_set_contents (filename, encoded, -1, &err))) {
             slog (L_ERROR, "g_file_set_contents (): %s\n", err->message);
-            g_error_free (err);
+            g_object_set_data_full (savecontext, "error", err,
+                                    (GDestroyNotify) g_error_free);
         }
     }
+    g_object_set_data (savecontext, "written", GINT_TO_POINTER (result));
 
     g_free (encoded);
     g_free (text);
@@ -259,6 +279,8 @@ gboolean iofunctions_autosave_cb (void *user) {
     GuTabContext* tab;
     GuEditor *ec;
     gchar *text;
+    gchar *status;
+    GError *err = NULL;
 
     GList *tabs = gummi_get_all_tabs();
     tabtotal = g_list_length(tabs);
@@ -279,7 +301,19 @@ gboolean iofunctions_autosave_cb (void *user) {
             focus = gtk_window_get_focus (gummi_get_gui ()->mainwindow);
             text = editor_grab_buffer (ec);
             gtk_widget_grab_focus (focus);
-            iofunctions_save_file (gummi->io, ec->filename, text);
+            if (!iofunctions_save_file (gummi->io, ec->filename, text,
+                                        &err)) {
+                /*The status bar, not a dialog: this timeout runs without the
+                GDK lock that gtk_dialog_run() needs. The tab stays unsaved,
+                so the next autosave tries again and closing the tab asks to
+                save it.*/
+                status = g_strdup_printf (_("Autosave of %s failed: %s"),
+                                          ec->filename, err->message);
+                statusbar_set_message (status);
+                g_free (status);
+                g_clear_error (&err);
+                continue;
+            }
             editor_disk_stamp_update (ec);
             gtk_text_buffer_set_modified (GTK_TEXT_BUFFER (ec->buffer), FALSE);
             slog (L_DEBUG, "Autosaving document: %s\n", ec->filename);

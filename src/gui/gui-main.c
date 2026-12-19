@@ -627,7 +627,11 @@ static void on_mainwindow_active (GObject* window, GParamSpec* pspec,
         gdk_threads_add_idle (on_disk_check_idle, NULL);
 }
 
-void gui_save_file (GuTabContext* tab, gboolean saveas) {
+/*Save tab, under a new name if saveas or if it has none. Returns TRUE if its
+text is now on disk; FALSE if the user cancelled, chose to reload instead, or
+the write failed, which is reported and leaves the tab unsaved.*/
+gboolean gui_save_file (GuTabContext* tab, gboolean saveas) {
+    gboolean saved = FALSE;
     gboolean new = FALSE;
     gchar* filename = NULL;
     gchar* pdfname = NULL;
@@ -652,6 +656,7 @@ void gui_save_file (GuTabContext* tab, gboolean saveas) {
 
     gchar *text;
     GtkWidget* focus = NULL;
+    GError* err = NULL;
 
     /*Check whether the file has been changed by (some) external program.
     A save under a new name has nothing to compare, and its overwrite was
@@ -674,7 +679,13 @@ void gui_save_file (GuTabContext* tab, gboolean saveas) {
     text = editor_grab_buffer (tab->editor);
     gtk_widget_grab_focus (focus);
 
-    iofunctions_save_file (gummi->io, filename, text);
+    if (!iofunctions_save_file (gummi->io, filename, text, &err)) {
+        slog (L_G_ERROR, _("Cannot save %s: %s\n\nThe document is still "
+              "unsaved.\n"), filename, err->message);
+        g_error_free (err);
+        goto cleanup;
+    }
+    saved = TRUE;
     gtk_text_buffer_set_modified (GTK_TEXT_BUFFER (tab->editor->buffer), FALSE);
     /*Restamp before anything below can run the main loop and let the
     monitor's event for this write be taken for another program's.*/
@@ -694,6 +705,7 @@ void gui_save_file (GuTabContext* tab, gboolean saveas) {
 cleanup:
     if (new) g_free (filename);
     g_free (pdfname);
+    return saved;
 }
 
 void gui_set_hastabs_sensitive (gboolean enable) {
