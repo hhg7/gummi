@@ -163,21 +163,23 @@ void tabmanager_set_content (OpenAct act, const gchar* filename, gchar* opt) {
     }
 }
 
-void tabmanager_update_tab (const gchar* filename) {
+void tabmanager_update_tab (GuTabContext* tab, const gchar* filename) {
     /* this function is called when the document is saved. no new editor
      * or tab object has to be initialised, but we'll need a fileinfo env
      * to match the new filename and its location and a gui update*/
 
-    gui_set_filename_display (g_active_tab, TRUE, TRUE);
+    /*tab need not be the active tab: closing a background tab that was never
+    saved saves it under a new name here.*/
+    gui_set_filename_display (tab, TRUE, TRUE);
 
-    editor_fileinfo_update (g_active_tab->editor, filename);
+    editor_fileinfo_update (tab->editor, filename);
 
     // Add full filepath to recent list
-    add_to_recent_list (g_active_tab->editor->filename);
+    add_to_recent_list (tab->editor->filename);
 
-    slog (L_INFO, "Environment updated for %s\n",
-            g_active_tab->editor->filename);
-    previewgui_reset (gui->previewgui);
+    slog (L_INFO, "Environment updated for %s\n", tab->editor->filename);
+    /*The preview shows the active tab only.*/
+    if (tab == g_active_tab) previewgui_reset (gui->previewgui);
 }
 
 gboolean tabmanager_has_tabs () {

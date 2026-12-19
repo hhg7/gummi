@@ -333,11 +333,15 @@ void on_right_notebook_switch_page(GtkNotebook *notebook, GtkWidget *nbpage,
     }
 }
 
+/*Show tc's name on its tab if label, and in the window title if title and tc is
+the active tab; autosave and closing a tab also save background tabs, whose
+names do not belong in the title.*/
 void gui_set_filename_display (GuTabContext* tc, gboolean title, gboolean label) {
     gchar* filetext = tabmanager_get_tabname (tc);
 
     if (label) tabmanagergui_update_label (tc->page, filetext);
-    if (title) gui_set_window_title (tc->editor->filename, filetext);
+    if (title && tc == g_active_tab)
+        gui_set_window_title (tc->editor->filename, filetext);
 }
 
 void gui_set_window_title (const gchar* filename, const gchar* text) {
@@ -696,7 +700,7 @@ gboolean gui_save_file (GuTabContext* tab, gboolean saveas) {
         pdfname[strlen (pdfname) -4] = 0;
         latex_export_pdffile (gummi->latex, tab->editor, pdfname, FALSE);
     }
-    if (new) tabmanager_update_tab (filename);
+    if (new) tabmanager_update_tab (tab, filename);
     gui_set_filename_display (tab, TRUE, TRUE);
     gtk_widget_grab_focus (GTK_WIDGET (tab->editor->view));
 
