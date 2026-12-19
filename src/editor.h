@@ -43,6 +43,14 @@
 #define GU_EDITOR(x) ((GuEditor*)x)
 typedef struct _GuEditor GuEditor;
 
+/*How an editor's file on disk compares with its stamp (disk_sum).*/
+typedef enum _GuDiskState {
+    DISK_SAME = 0,   // as Gummi last read or wrote it, or absent then and now
+    DISK_CHANGED,    // another program wrote it since
+    DISK_MISSING,    // it existed then and does not now
+    DISK_UNREADABLE  // it exists and cannot be read, so cannot be compared
+} GuDiskState;
+
 struct _GuEditor {
     guint serial; // unique to this editor for the run, never reused; from 1
 
@@ -55,7 +63,13 @@ struct _GuEditor {
     gchar* workfile;
     gchar* bibfile;
     gchar* projfile;
-    time_t last_modtime;
+    /*SHA-256 of filename's bytes as Gummi last read, wrote or showed them, so
+    that a change by another program can be told from Gummi's own saves; NULL
+    when filename did not exist then.*/
+    gchar* disk_sum;
+    gboolean disk_reload_failed; // TRUE from a failed reload to the next event
+    GFileMonitor* disk_monitor; // NULL when there is no filename
+    guint disk_settle_id; // pending settle timeout, 0 = none
 
     /* GUI related members */
     GtkSourceView* view;
@@ -79,6 +93,10 @@ struct _GuEditor {
 GuEditor* editor_new (GuMotion* mc);
 void editor_fileinfo_update (GuEditor* ec, const gchar* filename);
 void editor_fileinfo_cleanup (GuEditor* ec);
+gchar* editor_disk_checksum (const gchar* data, gsize length);
+void editor_disk_stamp_set (GuEditor* ec, const gchar* seen);
+void editor_disk_stamp_update (GuEditor* ec);
+GuDiskState editor_disk_state (GuEditor* ec, gchar** seen);
 gboolean editor_fileinfo_update_biblio (GuEditor* ec,  const gchar* filename);
 void editor_destroy (GuEditor* ec);
 void editor_sourceview_config (GuEditor* ec);

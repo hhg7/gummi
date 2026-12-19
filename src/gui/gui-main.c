@@ -77,6 +77,10 @@ const gchar* insens_widgets_str[] = {
     "menu_cleanup", "menu_page_layout"
 };
 
+static gboolean on_disk_check_idle (gpointer user);
+static void on_mainwindow_active (GObject* window, GParamSpec* pspec,
+                                  gpointer user);
+
 
 GummiGui* gui_init (GtkBuilder* builder) {
     g_return_val_if_fail (GTK_IS_BUILDER (builder), NULL);
@@ -146,6 +150,9 @@ GummiGui* gui_init (GtkBuilder* builder) {
     for (i = 0; i < g->insens_widget_size; ++i)
         g->insens_widgets[i] =
             GTK_WIDGET(gtk_builder_get_object (builder, insens_widgets_str[i]));
+
+    g_signal_connect (g->mainwindow, "notify::is-active",
+                      G_CALLBACK (on_mainwindow_active), NULL);
 
     g->menugui = menugui_init (builder);
     g->importgui = importgui_init (builder);
@@ -306,6 +313,11 @@ void on_tab_notebook_switch_page (GtkNotebook *notebook, GtkWidget *nbpage, int 
     gui_buildlog_set_text ("");
 
     previewgui_reset (gui->previewgui);
+
+    /*The new tab's file may have changed while it was in the background.
+    gdk_threads_add_idle() holds the GDK lock for the dialog, as
+    on_mainwindow_active() explains.*/
+    gdk_threads_add_idle (on_disk_check_idle, NULL);
 }
 
 G_MODULE_EXPORT
@@ -395,6 +407,226 @@ void gui_open_file (const gchar* filename) {
 	}
 }
 
+/*Reloading a file that another program changed.
+
+editor.c watches each tab's file and calls gui_check_disk_change() when the
+active tab's file changes; switching tabs and the main window regaining focus
+call it too.*/
+
+/*Replace tab's buffer with its file on disk, keeping the cursor and the top of
+the view on the same line numbers. Returns FALSE, having shown why, if the file
+could not be read.
+
+tab is made active first, because the buffer's "changed" handler
+(check_preview_timer) acts on the active tab. A file that cannot be read keeps
+its old stamp, so that autosave does not overwrite a version the user has not
+seen, and is marked disk_reload_failed, so that Gummi asks about it again only
+when the file changes once more.*/
+static gboolean gui_reload_file (GuTabContext* tab) {
+    GuEditor* ec = tab->editor;
+    GtkTextBuffer* buffer = GTK_TEXT_BUFFER (ec->buffer);
+    GtkTextView* view = GTK_TEXT_VIEW (ec->view);
+    GtkTextIter iter, line_end;
+    GtkTextMark* top_mark = NULL;
+    GdkRectangle visible;
+    GError* err = NULL;
+    gchar* raw = NULL;
+    gsize length = 0;
+    gchar* sum = NULL;
+    gchar* text = NULL;
+    gchar* status = NULL;
+    gint cursor_line, cursor_col, top_line;
+
+    if (tab != g_active_tab) {
+        gtk_notebook_set_current_page (gui->tabmanagergui->notebook,
+                g_list_index (gummi_get_all_tabs (), tab));
+    }
+
+    if (!g_file_get_contents (ec->filename, &raw, &length, &err)) {
+        slog (L_G_ERROR, _("Cannot reload %s: %s\n\nGummi keeps its own "
+              "version, and asks again when the file changes.\n"),
+              ec->filename, err->message);
+        g_error_free (err);
+        ec->disk_reload_failed = TRUE;
+        return FALSE;
+    }
+    /*The stamp is the checksum of the bytes loaded, as
+    editor_disk_stamp_set() explains.*/
+    sum = editor_disk_checksum (raw, length);
+    text = iofunctions_decode_text (raw);
+    g_free (raw);
+    if (text == NULL) {
+        slog (L_G_ERROR, _("Cannot reload %s: its text cannot be converted "
+              "to UTF-8.\n\nGummi keeps its own version, and asks again when "
+              "the file changes.\n"), ec->filename);
+        ec->disk_reload_failed = TRUE;
+        g_free (sum);
+        return FALSE;
+    }
+    editor_disk_stamp_set (ec, sum);
+    g_free (sum);
+
+    gtk_text_buffer_get_iter_at_mark (buffer, &iter,
+                                      gtk_text_buffer_get_insert (buffer));
+    cursor_line = gtk_text_iter_get_line (&iter);
+    cursor_col = gtk_text_iter_get_line_offset (&iter);
+    gtk_text_view_get_visible_rect (view, &visible);
+    gtk_text_view_get_line_at_y (view, &iter, visible.y, NULL);
+    top_line = gtk_text_iter_get_line (&iter);
+
+    editor_fill_buffer (ec, text);
+    g_free (text);
+    gtk_text_buffer_set_modified (buffer, FALSE);
+
+    /*gtk_text_buffer_get_iter_at_line() gives the end of the buffer for a
+    line past it, so a file that got shorter puts the cursor at its end.*/
+    gtk_text_buffer_get_iter_at_line (buffer, &iter, cursor_line);
+    line_end = iter;
+    if (!gtk_text_iter_ends_line (&line_end))
+        gtk_text_iter_forward_to_line_end (&line_end);
+    if (cursor_col < gtk_text_iter_get_line_offset (&line_end))
+        gtk_text_iter_set_line_offset (&iter, cursor_col);
+    else
+        iter = line_end;
+    gtk_text_buffer_place_cursor (buffer, &iter);
+
+    /*A mark, not an iter: the view has not laid out the new text yet, and
+    only gtk_text_view_scroll_to_mark() waits for that. The mark is named
+    and kept so that a pending scroll never refers to a deleted one.*/
+    gtk_text_buffer_get_iter_at_line (buffer, &iter, top_line);
+    top_mark = gtk_text_buffer_get_mark (buffer, "gummi-reload-top");
+    if (top_mark == NULL)
+        top_mark = gtk_text_buffer_create_mark (buffer, "gummi-reload-top",
+                                                &iter, TRUE);
+    else
+        gtk_text_buffer_move_mark (buffer, top_mark, &iter);
+    gtk_text_view_scroll_to_mark (view, top_mark, 0.0, TRUE, 0.0, 0.0);
+
+    gui_set_filename_display (tab, TRUE, TRUE);
+    status = g_strdup_printf (_("Reloaded %s"), ec->filename);
+    statusbar_set_message (status);
+    g_free (status);
+    return TRUE;
+}
+
+/*Ask whether to reload ec's file; GTK_RESPONSE_YES means reload.*/
+static gint disk_change_dialog (GuEditor* ec) {
+    GtkWidget* dialog = NULL;
+    gchar* name = g_path_get_basename (ec->filename);
+    gboolean unsaved = editor_buffer_changed (ec);
+    gint ret = 0;
+
+    dialog = gtk_message_dialog_new (gui->mainwindow,
+            GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+            unsaved ? GTK_MESSAGE_WARNING : GTK_MESSAGE_QUESTION,
+            GTK_BUTTONS_NONE,
+            _("%s was changed by another program."), name);
+    gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog),
+            "%s", unsaved
+            ? _("Reload to load the new version and discard your unsaved "
+                "changes. Keep to stay with Gummi's version; saving it then "
+                "replaces the other program's changes.")
+            : _("Reload to load the new version. Keep to stay with Gummi's "
+                "version; saving it then replaces the other program's "
+                "changes."));
+    gtk_dialog_add_buttons (GTK_DIALOG (dialog),
+            _("_Keep Gummi's Version"), GTK_RESPONSE_NO,
+            _("_Reload"), GTK_RESPONSE_YES, NULL);
+    /*Enter never discards unsaved edits.*/
+    gtk_dialog_set_default_response (GTK_DIALOG (dialog),
+            unsaved ? GTK_RESPONSE_NO : GTK_RESPONSE_YES);
+    gtk_window_set_title (GTK_WINDOW (dialog), _("File Changed on Disk"));
+
+    ret = gtk_dialog_run (GTK_DIALOG (dialog));
+    gtk_widget_destroy (dialog);
+    g_free (name);
+    return ret;
+}
+
+/*Tell the user that ec's file is gone from disk.*/
+static void disk_missing_dialog (GuEditor* ec) {
+    GtkWidget* dialog = NULL;
+    gchar* name = g_path_get_basename (ec->filename);
+
+    dialog = gtk_message_dialog_new (gui->mainwindow,
+            GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+            GTK_MESSAGE_WARNING, GTK_BUTTONS_OK,
+            _("%s was deleted or moved by another program."), name);
+    gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog),
+            _("Gummi still has the text and now counts it as unsaved. Saving, "
+              "or the next autosave, writes it to %s again."), ec->filename);
+    gtk_window_set_title (GTK_WINDOW (dialog), _("File Deleted on Disk"));
+
+    gtk_dialog_run (GTK_DIALOG (dialog));
+    gtk_widget_destroy (dialog);
+    g_free (name);
+}
+
+/*Offer to reload the active tab's file if another program changed it, and
+report it if another program deleted it.
+
+Runs only while the main window is active. A change made while the user works
+in another program is reported when Gummi regains focus, as gedit does, so the
+dialog never takes focus or keystrokes from that program; until then autosave
+leaves the file alone. Any answer but Reload, including closing the dialog,
+keeps Gummi's version and stamps the file as it was when the dialog opened, so
+Gummi does not ask again until the file changes once more. A deleted file is
+stamped as absent and its buffer marked unsaved, so that closing the tab asks
+to save it; a file that reappears, even while the dialog is open, is then
+offered for reload. A file that exists but cannot be read is not reported: it
+may be a passing error, and autosave leaves it alone meanwhile. busy stops the
+dialog's own main loop from stacking a second dialog; the while loop asks again
+if the file changed once more while the dialog was open. After a reload that
+failed it stops asking until the file changes again, since closing the error
+dialog returns focus to the main window and would otherwise ask at once.*/
+void gui_check_disk_change (void) {
+    static gboolean busy = FALSE;
+    GuTabContext* tab = g_active_tab;
+    GuDiskState state = DISK_SAME;
+    gchar* seen = NULL;
+
+    if (busy || tab == NULL || !gtk_window_is_active (gui->mainwindow))
+        return;
+    busy = TRUE;
+    while (tab == g_active_tab
+            && (state = editor_disk_state (tab->editor, &seen)) != DISK_SAME
+            && state != DISK_UNREADABLE) {
+        if (state == DISK_MISSING) {
+            disk_missing_dialog (tab->editor);
+            editor_disk_stamp_set (tab->editor, NULL);
+            gtk_text_buffer_set_modified (
+                    GTK_TEXT_BUFFER (tab->editor->buffer), TRUE);
+            gui_set_filename_display (tab, TRUE, TRUE);
+        } else if (tab->editor->disk_reload_failed) {
+            break;
+        } else if (disk_change_dialog (tab->editor) == GTK_RESPONSE_YES) {
+            if (!gui_reload_file (tab)) break;
+        } else {
+            editor_disk_stamp_set (tab->editor, seen);
+        }
+        g_free (seen);
+        seen = NULL;
+    }
+    g_free (seen);
+    busy = FALSE;
+}
+
+static gboolean on_disk_check_idle (gpointer user) {
+    gui_check_disk_change ();
+    return G_SOURCE_REMOVE;
+}
+
+/*An idle callback, so that the dialog's main loop does not run inside the
+focus change. gdk_threads_add_idle(), not g_idle_add(): gtk_dialog_run()
+releases and retakes the GDK lock, so it must be called with the lock held.
+Under g_idle_add() it returned holding the lock, and Gummi deadlocked on its
+next event.*/
+static void on_mainwindow_active (GObject* window, GParamSpec* pspec,
+                                  gpointer user) {
+    if (gtk_window_is_active (GTK_WINDOW (window)))
+        gdk_threads_add_idle (on_disk_check_idle, NULL);
+}
+
 void gui_save_file (GuTabContext* tab, gboolean saveas) {
     gboolean new = FALSE;
     gchar* filename = NULL;
@@ -421,22 +653,16 @@ void gui_save_file (GuTabContext* tab, gboolean saveas) {
     gchar *text;
     GtkWidget* focus = NULL;
 
-    // check whether the file has been changed by (some) external program
-    double lastmod;
-    struct stat attr;
-    stat(filename, &attr);
-    lastmod = difftime (tab->editor->last_modtime, attr.st_mtime);
-
-    if (lastmod != 0.0 && tab->editor->last_modtime != 0.0 ) {
+    /*Check whether the file has been changed by (some) external program.
+    A save under a new name has nothing to compare, and its overwrite was
+    confirmed above.*/
+    if (!new && editor_disk_state (tab->editor, NULL) == DISK_CHANGED) {
         // ask the user whether he want to save or reload
         ret = utils_save_reload_dialog (
                 _("The content of the file has been changed externally. "
                   "Saving will remove any external modifications."));
         if (ret == GTK_RESPONSE_YES) {
-            tabmanager_set_content (A_LOAD, filename, NULL);
-            // resets modtime
-            stat(filename, &attr);
-            tab->editor->last_modtime = attr.st_mtime;
+            gui_reload_file (tab);
             goto cleanup;
         } else if (ret != GTK_RESPONSE_NO) {
             // cancel means: do nothing
@@ -449,6 +675,9 @@ void gui_save_file (GuTabContext* tab, gboolean saveas) {
     gtk_widget_grab_focus (focus);
 
     iofunctions_save_file (gummi->io, filename, text);
+    /*Restamp before anything below can run the main loop and let the
+    monitor's event for this write be taken for another program's.*/
+    if (!new) editor_disk_stamp_update (tab->editor);
 
     if (config_get_boolean ("File", "autoexport")) {
         pdfname = g_strdup (filename);
@@ -459,9 +688,7 @@ void gui_save_file (GuTabContext* tab, gboolean saveas) {
     gui_set_filename_display (tab, TRUE, TRUE);
     gtk_widget_grab_focus (GTK_WIDGET (tab->editor->view));
 
-    // Resets modtime
-    stat(filename, &attr);
-    tab->editor->last_modtime = attr.st_mtime;
+    /*A save under a new name was stamped by tabmanager_update_tab().*/
 
 cleanup:
     if (new) g_free (filename);

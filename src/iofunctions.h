@@ -54,5 +54,6 @@ void iofunctions_start_autosave (void);
 void iofunctions_stop_autosave (void);
 void iofunctions_reset_autosave (const gchar* name);
 gboolean iofunctions_autosave_cb (void *user);
+char* iofunctions_decode_text (gchar* text);
 
 #endif /* __GUMMI_IOFUNCTIONS_H__ */

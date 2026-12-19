@@ -43,6 +43,7 @@
 #include "configfile.h"
 #include "constants.h"
 #include "environment.h"
+#include "gui/gui-main.h"
 #include "utils.h"
 
 static void on_inserted_text(GtkTextBuffer *textbuffer,GtkTextIter *location,
@@ -166,6 +167,179 @@ static void on_delete_range(GtkTextBuffer *textbuffer,GtkTextIter *start,
     e->sync_to_last_edit = TRUE;
 }
 
+/*Watching the open file for changes by other programs.
+
+Gummi used to notice another program's change only when saving. The monitor
+below notices it as it happens and hands it to gui_check_disk_change(), which
+offers to reload.*/
+
+/*How long the file must stay quiet before it is compared with the stamp.
+
+Each event restarts the timeout, so the several events of one write end in one
+comparison. After CHANGED or CREATED the writer may still be writing, and the
+comparison waits DISK_WRITING_MS for the CHANGES_DONE_HINT that ends the write;
+the hint, or any other event, waits DISK_SETTLE_MS. Measured with GLib 2.88's
+inotify backend on 2026-12-19:
+
+- a write in place gives CHANGED at its first write and CHANGES_DONE_HINT when
+  the writer closes the file, or 2 s after the last CHANGED if it keeps the
+  file open, however long the writer pauses in between;
+- a write by rename, as g_file_set_contents() and most editors do, gives
+  DELETED, CREATED and CHANGES_DONE_HINT at once;
+- a new file gives CREATED when it is opened and CHANGED with
+  CHANGES_DONE_HINT when it is written and closed;
+- deleting the file gives DELETED alone, and chmod or touch
+  ATTRIBUTE_CHANGED alone, which the checksum then finds unchanged.
+
+DISK_SETTLE_MS is a judgment, not a measurement: long enough to merge the
+events of one write, short enough to feel immediate. DISK_WRITING_MS is
+GLib's 2 s plus 1 s of headroom, for a writer that never closes the file or a
+backend that sends no hint; a hint that does come replaces it at once.
+
+These waits are a heuristic, not a guarantee that the writer has finished. A
+writer that keeps the file open and pauses more than 2 s gets GLib's hint
+during the pause, and Gummi may then offer to reload the file half-written; the
+rest of the write raises another offer.*/
+#define DISK_SETTLE_MS 300
+#define DISK_WRITING_MS 3000
+
+/*The stamp is a SHA-256 checksum of the file's bytes, not its modification
+time, size and inode. Metadata misses a rewrite of the same length within one
+timestamp tick, or by a tool that restores the time, and it reports chmod and
+touch, which change no text, as changes. Gummi reads the file at each check
+(a monitor event, a tab switch, focus returning, a save or an autosave); a
+LaTeX source is small enough for that to go unnoticed.*/
+
+/*Checksum of a file's bytes, as stamps hold it.*/
+gchar* editor_disk_checksum (const gchar* data, gsize length) {
+    return g_compute_checksum_for_data (G_CHECKSUM_SHA256,
+                                        (const guchar*) data, length);
+}
+
+/*Read filename and checksum it into *sum, or set *sum to NULL if the file does
+not exist. Returns FALSE, with *sum NULL, if it exists but cannot be read.*/
+static gboolean disk_read_checksum (const gchar* filename, gchar** sum) {
+    GError* err = NULL;
+    gchar* data = NULL;
+    gsize length = 0;
+    gboolean absent = FALSE;
+
+    *sum = NULL;
+    if (!g_file_get_contents (filename, &data, &length, &err)) {
+        absent = g_error_matches (err, G_FILE_ERROR, G_FILE_ERROR_NOENT)
+              || g_error_matches (err, G_FILE_ERROR, G_FILE_ERROR_NOTDIR);
+        g_error_free (err);
+        return absent;
+    }
+    *sum = editor_disk_checksum (data, length);
+    g_free (data);
+    return TRUE;
+}
+
+/*Stamp ec with seen, the checksum of its file as Gummi read, wrote or showed
+it, or as absent when seen is NULL.
+
+A checksum of what Gummi read or showed, rather than of the file afterwards,
+keeps a write that lands meanwhile unstamped, so that the next check reports
+it.*/
+void editor_disk_stamp_set (GuEditor* ec, const gchar* seen) {
+    ec->disk_reload_failed = FALSE;
+    g_free (ec->disk_sum);
+    ec->disk_sum = g_strdup (seen);
+}
+
+/*Stamp ec with its file as it is now. A file that cannot be read leaves the
+stamp as it was.*/
+void editor_disk_stamp_update (GuEditor* ec) {
+    gchar* now = NULL;
+
+    if (ec->filename == NULL || !disk_read_checksum (ec->filename, &now))
+        return;
+    editor_disk_stamp_set (ec, now);
+    g_free (now);
+}
+
+/*Compare filename on disk with the stamp. seen, unless NULL, receives the
+checksum of the file read, newly allocated, when the result is DISK_CHANGED,
+and NULL otherwise.*/
+GuDiskState editor_disk_state (GuEditor* ec, gchar** seen) {
+    GuDiskState state = DISK_SAME;
+    gchar* now = NULL;
+
+    if (seen) *seen = NULL;
+    if (ec->filename == NULL) return DISK_SAME;
+    if (!disk_read_checksum (ec->filename, &now)) return DISK_UNREADABLE;
+    if (now == NULL)
+        state = ec->disk_sum ? DISK_MISSING : DISK_SAME;
+    else if (ec->disk_sum == NULL || !g_str_equal (now, ec->disk_sum))
+        state = DISK_CHANGED;
+    if (seen && state == DISK_CHANGED)
+        *seen = now;
+    else
+        g_free (now);
+    return state;
+}
+
+static gboolean on_disk_settled (gpointer user) {
+    GuEditor* ec = GU_EDITOR (user);
+
+    ec->disk_settle_id = 0;
+    /*A background tab is checked when it is switched to.*/
+    if (ec == gummi_get_active_editor ()) gui_check_disk_change ();
+    return G_SOURCE_REMOVE;
+}
+
+static void on_disk_monitor_changed (GFileMonitor* monitor, GFile* file,
+        GFile* other, GFileMonitorEvent event, gpointer user) {
+    GuEditor* ec = GU_EDITOR (user);
+    guint wait = DISK_SETTLE_MS;
+
+    if (event == G_FILE_MONITOR_EVENT_CHANGED
+            || event == G_FILE_MONITOR_EVENT_CREATED)
+        wait = DISK_WRITING_MS;
+    /*The file has changed since a reload failed, perhaps by a chmod that makes
+    it readable, so it is worth asking about again.*/
+    ec->disk_reload_failed = FALSE;
+    if (ec->disk_settle_id) g_source_remove (ec->disk_settle_id);
+    /*gdk_threads_add_timeout(), not g_timeout_add(): on_disk_settled() may
+    run a dialog, and gtk_dialog_run() releases and retakes the GDK lock, so
+    it must be called with the lock held, as GTK's own handlers are. Under
+    g_timeout_add() it returned holding the lock, and Gummi deadlocked on its
+    next event.*/
+    ec->disk_settle_id = gdk_threads_add_timeout (wait, on_disk_settled, ec);
+}
+
+static void editor_disk_monitor_start (GuEditor* ec) {
+    GError* err = NULL;
+    GFile* file = g_file_new_for_path (ec->filename);
+
+    ec->disk_monitor = g_file_monitor_file (file, G_FILE_MONITOR_NONE, NULL,
+                                            &err);
+    g_object_unref (file);
+    if (ec->disk_monitor == NULL) {
+        /*Gummi still checks for a change when saving.*/
+        slog (L_WARNING, "Cannot watch %s for changes: %s\n", ec->filename,
+              err->message);
+        g_error_free (err);
+        return;
+    }
+    g_signal_connect (ec->disk_monitor, "changed",
+                      G_CALLBACK (on_disk_monitor_changed), ec);
+}
+
+static void editor_disk_monitor_stop (GuEditor* ec) {
+    editor_disk_stamp_set (ec, NULL);
+    if (ec->disk_settle_id) {
+        g_source_remove (ec->disk_settle_id);
+        ec->disk_settle_id = 0;
+    }
+    if (ec->disk_monitor) {
+        g_file_monitor_cancel (ec->disk_monitor);
+        g_object_unref (ec->disk_monitor);
+        ec->disk_monitor = NULL;
+    }
+}
+
 /* FileInfo:
  * When a TeX document includes materials from other files (image, documents,
  * bibliography ... etc), pdflatex will try to find those files under the
@@ -226,10 +400,8 @@ void editor_fileinfo_update (GuEditor* ec, const gchar* filename) {
         ec->workfile = g_strdup_printf ("%s.swp", ec->basename);
         ec->pdffile =  g_strdup_printf ("%s%c.%s.pdf", C_TMPDIR,
                                        G_DIR_SEPARATOR, base);
-        // Get last modified time
-        struct stat attr;
-        stat(fname, &attr);
-        ec->last_modtime = attr.st_mtime;
+        editor_disk_stamp_update (ec);
+        editor_disk_monitor_start (ec);
 
         g_free (fname);
         g_free (base);
@@ -278,6 +450,8 @@ void editor_fileinfo_cleanup (GuEditor* ec) {
         g_free (basename);
         g_free (dirname);
     }
+
+    editor_disk_monitor_stop (ec);
 
     // TODO: make a loop or maybe make register of created files? proc?
 

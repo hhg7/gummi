@@ -272,11 +272,17 @@ gboolean iofunctions_autosave_cb (void *user) {
         tab = g_list_nth_data (tabs, i);
         ec = tab->editor;
 
-        if ((ec->filename) && editor_buffer_changed (ec)) {
+        /*A file another program changed or deleted is left for
+        gui_check_disk_change() to ask about, and one that cannot be read
+        to be compared is left alone, so that autosave never overwrites a
+        version the user has not seen.*/
+        if ((ec->filename) && editor_buffer_changed (ec)
+                && editor_disk_state (ec, NULL) == DISK_SAME) {
             focus = gtk_window_get_focus (gummi_get_gui ()->mainwindow);
             text = editor_grab_buffer (ec);
             gtk_widget_grab_focus (focus);
             iofunctions_save_file (gummi->io, ec->filename, text);
+            editor_disk_stamp_update (ec);
             gtk_text_buffer_set_modified (GTK_TEXT_BUFFER (ec->buffer), FALSE);
             slog (L_DEBUG, "Autosaving document: %s\n", ec->filename);
             gui_set_filename_display (tab, TRUE, TRUE);
