@@ -216,6 +216,10 @@ void iofunctions_reset_autosave (const gchar* name) {
     }
 }
 
+/*Convert text, as read from a file, to UTF-8; NULL if it cannot be.
+
+Text that is not in the locale's encoding is taken to be ISO-8859-1, in which
+every byte is a character, so that conversion cannot fail.*/
 char* iofunctions_decode_text (gchar* text) {
     GError* err = NULL;
     gchar* result = 0;
@@ -223,20 +227,14 @@ char* iofunctions_decode_text (gchar* text) {
 
     if (! (result = g_locale_to_utf8 (text, -1, &read, &written, &err))) {
         g_error_free (err);
+        err = NULL;
         slog (L_ERROR, "Failed to convert text from default locale, trying "
                 "ISO-8859-1\n");
-        gsize in_size = strlen (text), out_size = in_size * 2;
-        gchar* out = (gchar*)g_malloc (out_size);
-        gchar* process = out;
-        /* TODO: replace these calls to the non-raw glib functions */
-        GIConv cd = g_iconv_open ("UTF-8//IGNORE", "ISO−8859-1");
-
-        if (-1 == g_iconv (cd, &text, &in_size, &process, &out_size)) {
+        if (! (result = g_convert (text, -1, "UTF-8", "ISO-8859-1", NULL,
+                                   NULL, &err))) {
             slog (L_G_ERROR, _("Can not convert text to UTF-8!\n"));
-            g_free (out);
-            out = NULL;
+            g_error_free (err);
         }
-        result = out;
     }
     return result;
 }
