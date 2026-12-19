@@ -104,6 +104,10 @@ void motion_resume_compile_thread (GuMotion* m) {
 
 void motion_kill_typesetter (GuMotion* m) {
     if (*m->typesetter_pid) {
+        /*Before the signals, so that the compile thread, which wakes when the
+        typesetter exits, always finds the flag set.*/
+        g_atomic_int_set (&m->typesetter_killed, 1);
+
         /* Kill children spawned by typesetter command/script, don't know
          * how to do this programatically yet(glib doesn't not provides any
          * function for killing a process), so use pkill for now. For
@@ -155,6 +159,9 @@ gpointer motion_compile_thread (gpointer data) {
     GuEditor* editor = NULL;
     GuLatex* latex = NULL;
     gboolean precompile_ok = FALSE;
+    gboolean ran = FALSE;
+    gboolean compile_ok = FALSE;
+    GuCompileState state = COMPILE_OK;
     gchar *editortext;
 
     latex = gummi_get_latex ();
@@ -186,19 +193,27 @@ gpointer motion_compile_thread (gpointer data) {
         gdk_threads_leave ();
 
         if (!precompile_ok) {
+            statusbar_queue_compile_state (editor, COMPILE_NOT_STARTED, NULL);
             gdk_threads_add_idle (on_document_error, "document_error");
             g_mutex_unlock (&mc->compile_mutex);
             continue;
         }
 
-        latex_update_pdffile (latex, editor);
+        g_atomic_int_set (&mc->typesetter_killed, 0);
+        compile_ok = latex_update_pdffile (latex, editor, &ran);
 
+        /*A run that a tab switch or close killed has no result to show.*/
+        if (ran && g_atomic_int_get (&mc->typesetter_killed))
+            state = COMPILE_UNKNOWN;
+        else
+            state = compile_ok ? COMPILE_OK : COMPILE_FAILED;
         *mc->typesetter_pid = 0;
         g_mutex_unlock (&mc->compile_mutex);
 
         if (!mc->keep_running)
             g_thread_exit (NULL);
 
+        if (ran) statusbar_queue_compile_state (editor, state, NULL);
         gdk_threads_add_idle (on_document_compiled, editor);
         continue;
     }
