@@ -675,6 +675,7 @@ void gui_save_file (GuTabContext* tab, gboolean saveas) {
     gtk_widget_grab_focus (focus);
 
     iofunctions_save_file (gummi->io, filename, text);
+    gtk_text_buffer_set_modified (GTK_TEXT_BUFFER (tab->editor->buffer), FALSE);
     /*Restamp before anything below can run the main loop and let the
     monitor's event for this write be taken for another program's.*/
     if (!new) editor_disk_stamp_update (tab->editor);

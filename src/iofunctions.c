@@ -134,10 +134,10 @@ void iofunctions_save_file (GuIOFunc* io, gchar* filename, gchar *text) {
     g_object_set_data (savecontext, "filename", filename);
     g_object_set_data (savecontext, "text", text);
 
+    /*The caller marks the saved buffer unmodified: it knows which tab text
+    came from, and autosave and closing a tab save tabs other than the
+    active one.*/
     g_signal_emit_by_name (io->sig_hook, "document-write", savecontext);
-
-    gtk_text_buffer_set_modified
-                (GTK_TEXT_BUFFER(gummi_get_active_editor()->buffer), FALSE);
 }
 
 void iofunctions_real_save_file (GObject* hook, GObject* savecontext) {
