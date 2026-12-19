@@ -677,6 +677,92 @@ cleanup:
     g_regex_unref (match_str);
 }
 
+/*Set iter to the first character of line that is not a space or tab, or to the line's end if there is none.*/
+static void editor_line_text_start (GuEditor* ec, gint line,
+        GtkTextIter* iter) {
+    gunichar c;
+
+    gtk_text_buffer_get_iter_at_line (ec_buffer, iter, line);
+    while (!gtk_text_iter_ends_line (iter)) {
+        c = gtk_text_iter_get_char (iter);
+        if (c != ' ' && c != '\t')
+            break;
+        gtk_text_iter_forward_char (iter);
+    }
+}
+
+/*Comment out the selected lines with %, or uncomment them if every one is already a comment.
+
+Every line the selection touches is toggled, except a line where a selection ends at column 0: selecting whole lines by dragging to the start of the next line does not take in that next line. Without a selection the cursor's line is toggled.
+
+A line is a comment when its first character other than a space or tab is %, so a line starting with \% is text. Uncommenting removes that one %; commenting puts % in column 0. Lines of only spaces and tabs are left alone and count neither way, so a selection of blank lines changes nothing.
+
+The edit is one user action, so one Undo reverts it. A selection is then widened to whole lines, with the cursor at the end it was at, so that pressing the key again toggles the same lines back.*/
+void editor_toggle_comment (GuEditor* ec) {
+    GtkTextIter start, end, iter, insert;
+    gboolean selected, cursor_at_start = FALSE, end_excluded = FALSE;
+    gboolean any = FALSE, uncomment = TRUE;
+    gint first, last, line;
+
+    selected = gtk_text_buffer_get_selection_bounds (ec_buffer, &start, &end);
+    first = gtk_text_iter_get_line (&start);
+    last = gtk_text_iter_get_line (&end);
+    if (selected) {
+        gtk_text_buffer_get_iter_at_mark (ec_buffer, &insert,
+                gtk_text_buffer_get_insert (ec_buffer));
+        cursor_at_start = gtk_text_iter_equal (&insert, &start);
+        /*A selection is not empty, so one that ends at column 0 started on
+        an earlier line and last - 1 >= first.*/
+        if (gtk_text_iter_starts_line (&end)) {
+            last--;
+            end_excluded = TRUE;
+        }
+    }
+
+    for (line = first; line <= last && uncomment; line++) {
+        editor_line_text_start (ec, line, &iter);
+        if (gtk_text_iter_ends_line (&iter))
+            continue;
+        any = TRUE;
+        uncomment = (gtk_text_iter_get_char (&iter) == '%');
+    }
+    if (!any)
+        return;
+
+    gtk_text_buffer_begin_user_action (ec_buffer);
+    for (line = first; line <= last; line++) {
+        editor_line_text_start (ec, line, &iter);
+        if (gtk_text_iter_ends_line (&iter))
+            continue;
+        if (uncomment) {
+            end = iter;
+            gtk_text_iter_forward_char (&end);
+            gtk_text_buffer_delete (ec_buffer, &iter, &end);
+        } else {
+            gtk_text_buffer_get_iter_at_line (ec_buffer, &iter, line);
+            gtk_text_buffer_insert (ec_buffer, &iter, "%", 1);
+        }
+    }
+    gtk_text_buffer_end_user_action (ec_buffer);
+
+    if (!selected)
+        return;
+    gtk_text_buffer_get_iter_at_line (ec_buffer, &start, first);
+    if (end_excluded) {
+        gtk_text_buffer_get_iter_at_line (ec_buffer, &end, last + 1);
+    } else {
+        gtk_text_buffer_get_iter_at_line (ec_buffer, &end, last);
+        /*forward_to_line_end() on an empty line moves on to the end of the
+        next line, hence the check.*/
+        if (!gtk_text_iter_ends_line (&end))
+            gtk_text_iter_forward_to_line_end (&end);
+    }
+    if (cursor_at_start)
+        gtk_text_buffer_select_range (ec_buffer, &start, &end);
+    else
+        gtk_text_buffer_select_range (ec_buffer, &end, &start);
+}
+
 void editor_apply_errortags (GuEditor* ec, gint* lines) {
     GtkTextIter start, end;
     gint count = 0;

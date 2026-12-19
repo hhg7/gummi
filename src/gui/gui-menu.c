@@ -292,6 +292,12 @@ void on_menu_selectall_activate (GtkWidget *widget, void *user) {
 }
 
 G_MODULE_EXPORT
+void on_menu_togglecomment_activate (GtkWidget *widget, void *user) {
+    /*The item is insensitive without a tab; this covers a call that bypasses it.*/
+    if (g_active_editor) editor_toggle_comment (g_active_editor);
+}
+
+G_MODULE_EXPORT
 void on_menu_preferences_activate (GtkWidget *widget, void *user) {
     prefsgui_main (gui->prefsgui, 0);
 }
