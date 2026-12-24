@@ -194,6 +194,7 @@ void previewgui_set_page_layout(GuPreviewGui* pc, PopplerPageLayout pageLayout);
 
 void previewgui_start_errormode (GuPreviewGui *pc, const gchar *msg);
 void previewgui_stop_errormode (GuPreviewGui *pc);
+/*data is the GuEditor.serial of the document, by GUINT_TO_POINTER().*/
 gboolean on_document_compiled (gpointer data);
 gboolean on_document_error (gpointer data);
 

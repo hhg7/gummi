@@ -23,6 +23,7 @@ The remaining commits change Gummi's behavior:
 - **Citation completion:** `\cite{` and the citation commands of natbib and biblatex list the bibliography, each key with its authors, year and title, also after options such as `[p.~5]` and for each key of a list. Entries come from the `.bib` files that `\bibliography` or `\addbibresource` names, and from `\bibitem`. A `.bib` file is read again when it changes.
 - **Black_Cobalt color scheme:** installed with Gummi and listed under Preferences > Font & Colors. The scheme is Will Farrington's, under the LGPL.
 - **Compile log race:** clicking Compile again during a run no longer makes Gummi show a log that the next run has already freed.
+- **Closing a tab during its compile:** no longer makes Gummi read the closed tab's freed memory, which could crash it. Saving under another name during a compile had the same defect.
 - **Quiet exit:** Gummi no longer prints an ASCII-art owl to the terminal when it quits.
 - **Saved tab marked saved:** saving a tab other than the active one, as autosave and a tab's close button do, no longer marks the active tab as saved. Autosave used to skip the active tab's edits after that, and closing it did not ask to save them.
 - **ISO-8859-1 files:** a file that is not in the locale's encoding loads as ISO-8859-1 without stray text after its end.

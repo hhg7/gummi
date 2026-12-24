@@ -1330,16 +1330,17 @@ static gboolean on_compile_state (gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
-/*Set the compile indicator to state for ec's run, from any thread.
+/*Set the compile indicator to state for a run of the editor with this serial,
+from any thread.
 
 typesetter names the program, for COMPILE_RUNNING only; NULL otherwise. The
-update waits for the main loop and is dropped if ec is not then the active
-tab, as on_compile_state() explains.*/
-void statusbar_queue_compile_state (GuEditor* ec, GuCompileState state,
+update waits for the main loop and is dropped if that editor is not then the
+active tab's, as on_compile_state() explains.*/
+void statusbar_queue_compile_state (guint serial, GuCompileState state,
                                     const gchar* typesetter) {
     GuCompileReport* report = g_new0 (GuCompileReport, 1);
 
-    report->serial = ec->serial;
+    report->serial = serial;
     report->state = state;
     report->typesetter = g_strdup (typesetter);
     gdk_threads_add_idle (on_compile_state, report);

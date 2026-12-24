@@ -321,6 +321,9 @@ gboolean utils_copy_file (const gchar* source, const gchar* dest, GError** err) 
 Tuple2 utils_popen_r (const gchar* cmd, const gchar* chdir) {
     gchar buf[BUFSIZ];
     int pout = 0;
+    /*typesetter_pid is set to 0 by motion_kill_typesetter(), and waitpid(0)
+    would wait for any child of Gummi's.*/
+    GPid pid = 0;
     gchar* ret = NULL;
     gchar* rot = NULL;
     glong len = 0;
@@ -339,10 +342,11 @@ Tuple2 utils_popen_r (const gchar* cmd, const gchar* chdir) {
 
     if (!g_spawn_async_with_pipes (chdir, args, NULL,
                 G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD,
-                NULL, NULL, &typesetter_pid, NULL, &pout, NULL, &error)) {
+                NULL, NULL, &pid, NULL, &pout, NULL, &error)) {
         slog(L_G_FATAL, "%s", error->message);
         /* Not reached */
     }
+    typesetter_pid = pid;
 
     // TODO: replace with GIOChannel implementation:
     while ((len = read (pout, buf, BUFSIZ)) > 0) {
@@ -360,9 +364,9 @@ Tuple2 utils_popen_r (const gchar* cmd, const gchar* chdir) {
     close(pout);
 
     #ifdef WIN32 // TODO: check this
-        status = WaitForSingleObject(typesetter_pid, INFINITE);
+        status = WaitForSingleObject(pid, INFINITE);
     #else
-        waitpid(typesetter_pid, &status, 0);
+        waitpid(pid, &status, 0);
     #endif
 
     // See bug 446:

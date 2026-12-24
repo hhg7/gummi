@@ -165,6 +165,7 @@ gpointer motion_compile_thread (gpointer data) {
     L_F_DEBUG;
     GuMotion* mc = GU_MOTION (data);
     GuEditor* editor = NULL;
+    GuCompileJob* job = NULL;
     GuLatex* latex = NULL;
     gboolean precompile_ok = FALSE;
     gboolean modified = FALSE;
@@ -197,11 +198,12 @@ gpointer motion_compile_thread (gpointer data) {
             continue;
         }
 
-        /*The active editor, its text and modified_since_compile are taken
-        together under the GDK lock, which the main thread holds when it
+        /*The active editor's paths and text and modified_since_compile are
+        taken together under the GDK lock, which the main thread holds when it
         switches tabs or edits. A switch or edit after this point sets the
         flag again for the next run; the flag used to be cleared when the run
-        ended, which lost a tab switched to during the run.*/
+        ended, which lost a tab switched to during the run. editor is not used
+        once the lock is released, since closing the tab frees it.*/
         gdk_threads_enter ();
         if (!(editor = gummi_get_active_editor ())) {
             gdk_threads_leave ();
@@ -211,19 +213,22 @@ gpointer motion_compile_thread (gpointer data) {
         editortext = latex_update_workfile (editor);
         precompile_ok = latex_precompile_check (editortext);
         g_free (editortext);
+        job = latex_job_new (editor);
         modified = latex->modified_since_compile;
         if (precompile_ok) latex->modified_since_compile = FALSE;
         gdk_threads_leave ();
 
         if (!precompile_ok) {
-            statusbar_queue_compile_state (editor, COMPILE_NOT_STARTED, NULL);
+            statusbar_queue_compile_state (job->serial, COMPILE_NOT_STARTED,
+                                           NULL);
+            latex_job_free (job);
             gdk_threads_add_idle (on_document_error, "document_error");
             g_mutex_unlock (&mc->compile_mutex);
             continue;
         }
 
         g_atomic_int_set (&mc->typesetter_killed, 0);
-        compile_ok = latex_update_pdffile (latex, editor, modified, &ran);
+        compile_ok = latex_update_pdffile (latex, job, modified, &ran);
 
         /*A run that a tab switch or close killed has no result to show.*/
         if (ran && g_atomic_int_get (&mc->typesetter_killed))
@@ -233,11 +238,15 @@ gpointer motion_compile_thread (gpointer data) {
         *mc->typesetter_pid = 0;
         g_mutex_unlock (&mc->compile_mutex);
 
-        if (!mc->keep_running)
+        if (!mc->keep_running) {
+            latex_job_free (job);
             g_thread_exit (NULL);
+        }
 
-        if (ran) statusbar_queue_compile_state (editor, state, NULL);
-        gdk_threads_add_idle (on_document_compiled, editor);
+        if (ran) statusbar_queue_compile_state (job->serial, state, NULL);
+        gdk_threads_add_idle (on_document_compiled,
+                              GUINT_TO_POINTER (job->serial));
+        latex_job_free (job);
         continue;
     }
 }

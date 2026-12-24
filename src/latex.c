@@ -67,6 +67,23 @@ GuLatex* latex_init (void) {
 
 
 
+GuCompileJob* latex_job_new (const GuEditor* ec) {
+    GuCompileJob* job = g_new0 (GuCompileJob, 1);
+
+    job->serial = ec->serial;
+    job->filename = g_strdup (ec->filename);
+    job->basename = g_strdup (ec->basename);
+    job->workfile = g_strdup (ec->workfile);
+    return job;
+}
+
+void latex_job_free (GuCompileJob* job) {
+    g_free (job->filename);
+    g_free (job->basename);
+    g_free (job->workfile);
+    g_free (job);
+}
+
 gboolean latex_method_active (gchar* method) {
     return config_value_as_str_equals ("Compile", "steps", method);
 }
@@ -85,20 +102,20 @@ gchar* latex_update_workfile (GuEditor* ec) {
     return text;
 }
 
-gchar* latex_set_compile_cmd (GuEditor* ec) {
+gchar* latex_set_compile_cmd (const GuCompileJob* job) {
 
     const gchar* method = config_get_string ("Compile", "steps");
     gchar* combined = NULL;
     gchar* texcmd = NULL;
 
     if (rubber_active()) {
-        texcmd = rubber_get_command (method, ec->workfile);
+        texcmd = rubber_get_command (method, job->workfile);
     }
     else if (latexmk_active()) {
-        texcmd = latexmk_get_command (method, ec->workfile, ec->basename);
+        texcmd = latexmk_get_command (method, job->workfile, job->basename);
     }
     else {
-        texcmd = texlive_get_command (method, ec->workfile, ec->basename);
+        texcmd = texlive_get_command (method, job->workfile, job->basename);
     }
 
     combined = g_strdup_printf("%s %s", C_TEXSEC, texcmd);
@@ -156,18 +173,16 @@ static void latex_analyse_errors (const gchar* log, gint* lines) {
     g_regex_unref (match_str);
 }
 
-/*Run the typesetter on ec if modified, that is if the document changed since
+/*Run the typesetter on job if modified, that is if the document changed since
 the last run; the caller takes and clears latex->modified_since_compile.
 
 *ran tells the caller whether the typesetter ran; the return value is whether
 it succeeded, or the last run's result when it did not run. The status bar's
 compile indicator is set to running here, once the run is certain, so it never
 shows a run for a document that was not compiled.*/
-gboolean latex_update_pdffile (GuLatex* lc, GuEditor* ec, gboolean modified,
-                               gboolean* ran) {
+gboolean latex_update_pdffile (GuLatex* lc, const GuCompileJob* job,
+                               gboolean modified, gboolean* ran) {
     static glong cerrors = 0;
-    gchar* basename = ec->basename;
-    gchar* filename = ec->filename;
 
     *ran = FALSE;
     if (!modified) return cerrors == 0;
@@ -178,19 +193,19 @@ gboolean latex_update_pdffile (GuLatex* lc, GuEditor* ec, gboolean modified,
         config_set_string ("Compile", "typesetter", "pdflatex");
         typesetter = "pdflatex";
     }
-    statusbar_queue_compile_state (ec, COMPILE_RUNNING, typesetter);
+    statusbar_queue_compile_state (job->serial, COMPILE_RUNNING, typesetter);
     *ran = TRUE;
 
     /* create compile command */
-    gchar* curdir = g_path_get_dirname (ec->workfile);
-    gchar *command = latex_set_compile_cmd (ec);
+    gchar* curdir = g_path_get_dirname (job->workfile);
+    gchar *command = latex_set_compile_cmd (job);
 
     /* run pdf compilation */
     Tuple2 cresult = utils_popen_r (command, curdir);
     cerrors = (glong)cresult.first;
     gchar* coutput = (gchar*)cresult.second;
 
-    gchar* log = latex_analyse_log (coutput, filename, basename);
+    gchar* log = latex_analyse_log (coutput, job->filename, job->basename);
     gint* lines = g_new0 (gint, BUFSIZ);
 
     /* find error line */

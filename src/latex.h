@@ -53,11 +53,26 @@ struct _GuLatex {
 
 };
 
+/*What a compile run uses of the editor it compiles.
+
+A run holds no lock while the typesetter works, and the main thread may close
+the tab or save it under another name meanwhile, which frees the editor or its
+paths. The run therefore works on copies.*/
+typedef struct {
+    guint serial; // GuEditor.serial, to find the editor again afterwards
+    gchar* filename; // NULL for a document never saved
+    gchar* basename;
+    gchar* workfile;
+} GuCompileJob;
+
 GuLatex* latex_init (void);
+/*Call latex_job_new() with the GDK lock held. Free with latex_job_free().*/
+GuCompileJob* latex_job_new (const GuEditor* ec);
+void latex_job_free (GuCompileJob* job);
 gboolean latex_precompile_check (gchar* editortext);
 gchar* latex_update_workfile (GuEditor* ec);
-gboolean latex_update_pdffile (GuLatex* lc, GuEditor* ec, gboolean modified,
-                               gboolean* ran);
+gboolean latex_update_pdffile (GuLatex* lc, const GuCompileJob* job,
+                               gboolean modified, gboolean* ran);
 void latex_update_auxfile (GuEditor* ec);
 void latex_export_pdffile (GuLatex* lc, GuEditor* ec, const gchar* path,
         gboolean prompt_overrite);

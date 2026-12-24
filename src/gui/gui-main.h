@@ -175,7 +175,7 @@ void gui_buildlog_set_text (const gchar *message);
 void statusbar_set_message (const gchar* message);
 gboolean statusbar_del_message (void* user);
 void statusbar_set_compile_state (GuCompileState state);
-void statusbar_queue_compile_state (GuEditor* ec, GuCompileState state,
+void statusbar_queue_compile_state (guint serial, GuCompileState state,
                                     const gchar* typesetter);
 
 void typesetter_setup (void);

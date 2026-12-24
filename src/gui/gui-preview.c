@@ -536,11 +536,12 @@ void previewgui_stop_errormode (GuPreviewGui *pc) {
 
 gboolean on_document_compiled (gpointer data) {
     GuPreviewGui* pc = gui->previewgui;
-    GuEditor* editor = GU_EDITOR(data);
+    GuEditor* editor = gummi_get_active_editor ();
     GuLatex* latex = gummi_get_latex();
 
-    // Make sure the editor still exists after compile
-    if (editor == gummi_get_active_editor()) {
+    /*The tab may have been closed or left since. The serial tells, and the
+    address would not: a tab opened after the close can get the same one.*/
+    if (editor && editor->serial == GPOINTER_TO_UINT (data)) {
         /*Copied, because the next run may already be under way and replaces
         them when it ends.*/
         gint* lines = g_new (gint, BUFSIZ);
