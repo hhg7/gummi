@@ -1,6 +1,6 @@
 /**
  * @file    completion.h
- * @brief   complete labels in \ref{} and its relatives
+ * @brief   complete labels in \ref{} and bibliography keys in \cite{}
  *
  * Copyright (C) 2009 Gummi Developers
  * All Rights reserved.
@@ -32,13 +32,14 @@
 
 #include <gtksourceview/gtksource.h>
 
-/*Offer labels in view while a reference command such as \ref{} is typed.*/
+/*Offer labels in view while a reference command such as \ref{} is typed, and
+bibliography keys while a citation command such as \cite{} is.*/
 void completion_attach (GtkSourceView* view);
 
 /*Prepare view, which had completion_attach(), to be destroyed.*/
 void completion_detach (GtkSourceView* view);
 
-/*Whether cursor is in the braces of a reference command.*/
+/*Whether cursor is in the braces of a reference or citation command.*/
 gboolean completion_in_reference (const GtkTextIter* cursor);
 
 #endif /* __GUMMI_COMPLETION_H__ */
