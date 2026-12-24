@@ -30,6 +30,8 @@ src/gui/gui-tabmanager.c
 src/gui/gui-tabmanager.h
 src/biblio.c
 src/biblio.h
+src/completion.c
+src/completion.h
 src/configfile.c
 src/configfile.h
 src/constants.h

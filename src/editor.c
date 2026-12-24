@@ -40,6 +40,7 @@
 #include <gtk/gtk.h>
 #include <unistd.h>
 
+#include "completion.h"
 #include "configfile.h"
 #include "constants.h"
 #include "environment.h"
@@ -109,6 +110,10 @@ GuEditor* editor_new (GuMotion* mc) {
     editor_sourceview_config (ec);
     gtk_text_buffer_set_modified (ec_buffer, FALSE);
 
+    /*Before on_key_press_cb() is connected, so that Tab and Return reach an
+    open completion popup before Gummi's snippets.*/
+    completion_attach (ec->view);
+
     /* Register motion callback */
     ec->sigid[0] = g_signal_connect (ec->view, "key-press-event",
                 G_CALLBACK (on_key_press_cb), mc);
@@ -139,6 +144,7 @@ void editor_destroy (GuEditor* ec) {
         }
     }
 
+    completion_detach (ec->view);
     editor_fileinfo_cleanup (ec);
     g_free(ec);
 }

@@ -37,6 +37,7 @@
 
 #include <glib.h>
 
+#include "completion.h"
 #include "constants.h"
 #include "editor.h"
 #include "environment.h"
@@ -280,7 +281,9 @@ gboolean snippets_key_press_cb (GuSnippets* sc, GuEditor* ec, GdkEventKey* ev) {
     if (ev->keyval == GDK_KEY_Tab) {
         gchar* key = NULL;
         editor_get_current_iter (ec, &current);
-        if (gtk_text_iter_ends_word (&current)) {
+        /*A label such as tab or sec:eq is not a snippet's trigger.*/
+        if (gtk_text_iter_ends_word (&current)
+                && !completion_in_reference (&current)) {
             start = current;
             gtk_text_iter_backward_word_start (&start);
             key = gtk_text_iter_get_text (&start, &current);
