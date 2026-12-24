@@ -1480,6 +1480,20 @@ active document to be saved. </property>
               </packing>
             </child>
             <child>
+              <object class="GtkToolButton" id="tool_compile">
+                <property name="visible">True</property>
+                <property name="can-focus">False</property>
+                <property name="tooltip-text" translatable="yes">Compile (F9)</property>
+                <property name="label" translatable="yes">Compile</property>
+                <property name="use-underline">True</property>
+                <signal name="clicked" handler="on_menu_pdfcompile_activate" swapped="no"/>
+              </object>
+              <packing>
+                <property name="expand">False</property>
+                <property name="homogeneous">False</property>
+              </packing>
+            </child>
+            <child>
               <object class="GtkSeparatorToolItem" id="tool_separator">
                 <property name="visible">True</property>
                 <property name="can-focus">False</property>

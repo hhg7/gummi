@@ -74,7 +74,8 @@ const gchar* insens_widgets_str[] = {
     "menu_prev", "menu_next", "menu_pdfcompile", "menu_compileopts",
     "menu_runmakeindex", "menu_runbibtex", "menu_docstat", "menu_spelling",
     "menu_snippets", "menu_edit", "menu_document", "menu_search",
-    "menu_cleanup", "menu_page_layout", "menu_togglecomment"
+    "menu_cleanup", "menu_page_layout", "menu_togglecomment",
+    "tool_compile"
 };
 
 static gboolean on_disk_check_idle (gpointer user);
