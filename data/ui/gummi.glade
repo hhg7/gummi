@@ -1481,6 +1481,7 @@ active document to be saved. </property>
             </child>
             <child>
               <object class="GtkToolButton" id="tool_compile">
+                <property name="name">tool_compile</property>
                 <property name="visible">True</property>
                 <property name="can-focus">False</property>
                 <property name="tooltip-text" translatable="yes">Compile (F9)</property>

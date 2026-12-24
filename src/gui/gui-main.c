@@ -82,6 +82,19 @@ static gboolean on_disk_check_idle (gpointer user);
 static void on_mainwindow_active (GObject* window, GParamSpec* pspec,
                                   gpointer user);
 
+/*The Compile button: a green pill with white text, like Overleaf's Recompile
+button. #098842 is that button's color, measured on a screenshot of 2026-12-24.
+A theme draws its buttons with an image, a border and shadows on top of the
+background color, so each of them is turned off.*/
+static const gchar* compile_button_css =
+    "#tool_compile button {"
+    "  background: #098842; color: white; font-weight: 600;"
+    "  border: none; border-radius: 9999px; box-shadow: none;"
+    "  text-shadow: none; padding: 2px 16px; margin: 4px 6px; }"
+    "#tool_compile button:hover { background: #077339; }"
+    "#tool_compile button:active { background: #065c2e; }"
+    "#tool_compile button:disabled {"
+    "  background: alpha(#098842, 0.5); color: alpha(white, 0.6); }";
 
 GummiGui* gui_init (GtkBuilder* builder) {
     g_return_val_if_fail (GTK_IS_BUILDER (builder), NULL);
@@ -151,6 +164,13 @@ GummiGui* gui_init (GtkBuilder* builder) {
     for (i = 0; i < g->insens_widget_size; ++i)
         g->insens_widgets[i] =
             GTK_WIDGET(gtk_builder_get_object (builder, insens_widgets_str[i]));
+
+    GtkCssProvider* css = gtk_css_provider_new ();
+    gtk_css_provider_load_from_data (css, compile_button_css, -1, NULL);
+    gtk_style_context_add_provider_for_screen (
+            gtk_widget_get_screen (GTK_WIDGET (g->mainwindow)),
+            GTK_STYLE_PROVIDER (css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    g_object_unref (css);
 
     g_signal_connect (g->mainwindow, "notify::is-active",
                       G_CALLBACK (on_mainwindow_active), NULL);
