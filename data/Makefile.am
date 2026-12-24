@@ -1,1 +1,1 @@
-SUBDIRS = ui icons snippets misc
+SUBDIRS = ui icons snippets styles misc
