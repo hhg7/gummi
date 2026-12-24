@@ -47,6 +47,10 @@ struct _GuLatex {
 
     int tex_version;
 
+    /*Guards compilelog and errorlines, which the compile thread replaces when
+    a run ends and the main thread copies to show.*/
+    GMutex result_mutex;
+
 };
 
 GuLatex* latex_init (void);

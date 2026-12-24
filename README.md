@@ -18,6 +18,7 @@ The remaining commits change Gummi's behavior:
 - **Reload on external change:** when another program changes an open file, Gummi offers to reload it, keeping the cursor on the same line, and it reports a file that another program deleted. Autosave does not overwrite another program's change until you have answered. Gummi compares the file's contents, not its modification time, so `touch` raises no question.
 - **Toggle comment:** Edit > Toggle Comment (Ctrl+/) puts `%` in column 0 of every selected line, or removes it when every selected line is already a comment. A selection that mixes comments and other lines is commented, so its comment lines get a second `%`. One Ctrl+Z undoes it.
 - **Compile button:** the toolbar has a Compile button next to Save. It does the same as Document > Compile Document (F9).
+- **Compile log race:** clicking Compile again during a run no longer makes Gummi show a log that the next run has already freed.
 - **Saved tab marked saved:** saving a tab other than the active one, as autosave and a tab's close button do, no longer marks the active tab as saved. Autosave used to skip the active tab's edits after that, and closing it did not ask to save them.
 - **ISO-8859-1 files:** a file that is not in the locale's encoding loads as ISO-8859-1 without stray text after its end.
 - **Failed saves:** a save that cannot write the file says so and leaves the tab unsaved. Closing a tab or quitting stops instead of discarding the text.

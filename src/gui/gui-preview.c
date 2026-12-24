@@ -541,10 +541,21 @@ gboolean on_document_compiled (gpointer data) {
 
     // Make sure the editor still exists after compile
     if (editor == gummi_get_active_editor()) {
-        editor_apply_errortags (editor, latex->errorlines);
-        gui_buildlog_set_text (latex->compilelog);
+        /*Copied, because the next run may already be under way and replaces
+        them when it ends.*/
+        gint* lines = g_new (gint, BUFSIZ);
+        g_mutex_lock (&latex->result_mutex);
+        gchar* log = g_strdup (latex->compilelog);
+        memcpy (lines, latex->errorlines, sizeof (latex->errorlines));
+        g_mutex_unlock (&latex->result_mutex);
+        gboolean failed = (lines[0] != 0);
 
-        if (latex->errorlines[0]) {
+        editor_apply_errortags (editor, lines);
+        gui_buildlog_set_text (log);
+        g_free (lines);
+        g_free (log);
+
+        if (failed) {
             previewgui_start_errormode (pc, "compile_error");
         } else {
             if (!pc->uri) {

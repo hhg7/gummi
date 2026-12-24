@@ -57,6 +57,7 @@ GuLatex* latex_init (void) {
     GuLatex* l = g_new0 (GuLatex, 1);
     l->compilelog = NULL;
     l->modified_since_compile = FALSE;
+    g_mutex_init (&l->result_mutex);
 
     l->tex_version = texlive_init ();
     rubber_init ();
@@ -126,7 +127,8 @@ gchar* latex_analyse_log (gchar* log, gchar* filename, gchar* basename) {
 
 
 
-void latex_analyse_errors (GuLatex* lc) {
+/*Fill lines, BUFSIZ zeroed entries, with the line numbers of the errors in log, or -1 if it names none.*/
+static void latex_analyse_errors (const gchar* log, gint* lines) {
     gchar* result = NULL;
     GError* err = NULL;
     GRegex* match_str = NULL;
@@ -138,20 +140,18 @@ void latex_analyse_errors (GuLatex* lc) {
         return;
     }
 
-    if (lc->compilelog == NULL) printf("null\n");
-
-    if (g_regex_match (match_str, lc->compilelog, 0, &match_info)) {
+    if (g_regex_match (match_str, log, 0, &match_info)) {
         gint count = 0;
         while (g_match_info_matches (match_info)) {
             if (count + 1 == BUFSIZ) break;
             result = g_match_info_fetch (match_info, 1);
-            lc->errorlines[count++] = atoi (result);
+            lines[count++] = atoi (result);
             g_free (result);
             g_match_info_next (match_info, NULL);
         }
     }
-    if (!lc->errorlines[0])
-        lc->errorlines[0] = -1;
+    if (!lines[0])
+        lines[0] = -1;
     g_match_info_free (match_info);
     g_regex_unref (match_str);
 }
@@ -185,20 +185,27 @@ gboolean latex_update_pdffile (GuLatex* lc, GuEditor* ec, gboolean modified,
     gchar* curdir = g_path_get_dirname (ec->workfile);
     gchar *command = latex_set_compile_cmd (ec);
 
-    g_free (lc->compilelog);
-    memset (lc->errorlines, 0, BUFSIZ * sizeof(gint));
-
     /* run pdf compilation */
     Tuple2 cresult = utils_popen_r (command, curdir);
     cerrors = (glong)cresult.first;
     gchar* coutput = (gchar*)cresult.second;
 
-    lc->compilelog = latex_analyse_log (coutput, filename, basename);
+    gchar* log = latex_analyse_log (coutput, filename, basename);
+    gint* lines = g_new0 (gint, BUFSIZ);
 
     /* find error line */
-    if (cerrors && (g_utf8_strlen (lc->compilelog, -1) != 0)) {
-        latex_analyse_errors (lc);
+    if (cerrors && log && *log) {
+        latex_analyse_errors (log, lines);
     }
+
+    /*The last run's result stays in place until here: the main thread may
+    still be about to show it when a queued run starts.*/
+    g_mutex_lock (&lc->result_mutex);
+    g_free (lc->compilelog);
+    lc->compilelog = log;
+    memcpy (lc->errorlines, lines, sizeof (lc->errorlines));
+    g_mutex_unlock (&lc->result_mutex);
+    g_free (lines);
 
     g_free (command);
     g_free (curdir);
