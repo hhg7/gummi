@@ -95,6 +95,13 @@ static const gchar* const silent_commands[] = {
     NULL
 };
 
+/*Commands whose first argument is a URL or a path, in which % starts no
+comment.*/
+static const gchar* const url_commands[] = {
+    "url", "nolinkurl", "href", "path",
+    NULL
+};
+
 /*Longest caption or title shown beside a label, in characters. A judgment:
 enough to recognize a caption by, without a popup wider than the editor.*/
 #define LABEL_TEXT_MAX 60
@@ -270,6 +277,34 @@ static gchar* read_argument (const gchar** p, gchar open, gchar close) {
 
 static void skip_option (const gchar** p) {
     g_free (read_argument (p, '[', ']'));
+}
+
+/*Return the end of what the command name, whose arguments start at p, takes
+literally, or p if that is nothing. A % in it starts no comment. Such text ends
+on the line it starts on; without an end there it is taken to be ordinary.*/
+static const gchar* skip_literal (const gchar* name, const gchar* p) {
+    const gchar* line_end = skip_line (p);
+    const gchar* start = p;
+    const gchar* end = NULL;
+
+    if (STR_EQU (name, "verb") || STR_EQU (name, "lstinline")) {
+        if (STR_EQU (name, "lstinline")) skip_option (&start);
+        if (*start && *start != '\n' && *start != '{')
+            end = strchr (start + 1, *start);
+        return end && end < line_end ? end + 1 : start;
+    }
+    if (g_strv_contains (url_commands, name)) {
+        gint depth = 0;
+
+        skip_option (&start);
+        if (*start != '{') return start;
+        for (end = start; end < line_end; ++end) {
+            if (*end == '{') ++depth;
+            if (*end == '}' && --depth == 0) return end + 1;
+        }
+        return start;
+    }
+    return p;
 }
 
 static void append_space (GString* out) {
@@ -1004,14 +1039,10 @@ static const gchar* scan_command (GuScan* scan, const gchar* name,
         /*The subfiles class marks a part of another document.*/
         if (scan->depth == 0 && !STR_EQU (argument, "subfiles"))
             scan->complete = TRUE;
-    } else if (STR_EQU (name, "verb") || STR_EQU (name, "lstinline")) {
-        const gchar* end = NULL;
-
-        if (STR_EQU (name, "lstinline")) skip_option (&p);
-        if (*p && *p != '\n' && *p != '{') end = strchr (p + 1, *p);
-        if (end && end < skip_line (p)) p = end + 1;
     } else if (STR_EQU (name, "endinput")) {
         p += strlen (p);
+    } else {
+        p = skip_literal (name, p);
     }
     g_free (argument);
     return p;
@@ -1197,6 +1228,37 @@ cleanup:
     return found;
 }
 
+/*Whether cursor is in a comment. find_reference() does not ask: Tab after tab
+in "% \ref{tab" must not expand a snippet either.*/
+static gboolean in_comment (const GtkTextIter* cursor) {
+    GtkTextIter from = *cursor;
+    gchar* line = NULL;
+    const gchar* p = NULL;
+    gboolean comment = FALSE;
+
+    gtk_text_iter_set_line_offset (&from, 0);
+    p = line = gtk_text_iter_get_slice (&from, cursor);
+    while (*(p += strcspn (p, "\\%"))) {
+        const gchar* start = p + 1;
+
+        if (*p == '%') {
+            comment = TRUE;
+            break;
+        }
+        for (p = start; g_ascii_isalpha (*p); ++p);
+        if (p > start) {
+            gchar* name = g_strndup (start, p - start);
+            if (*p == '*') ++p;
+            p = skip_literal (name, p);
+            g_free (name);
+        } else if (*p) { // an escaped character, such as \%
+            ++p;
+        }
+    }
+    g_free (line);
+    return comment;
+}
+
 gboolean completion_in_reference (const GtkTextIter* cursor) {
     return find_reference (cursor, NULL);
 }
@@ -1237,7 +1299,7 @@ static gboolean provider_match (GtkSourceCompletionProvider* provider,
     GtkTextIter cursor;
 
     return gtk_source_completion_context_get_iter (context, &cursor)
-        && find_reference (&cursor, NULL);
+        && find_reference (&cursor, NULL) && !in_comment (&cursor);
 }
 
 static gboolean provider_get_start (GtkSourceCompletionProvider* provider,
