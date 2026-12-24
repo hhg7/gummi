@@ -224,10 +224,6 @@ gboolean on_menu_quit_activate (void) {
         editor_destroy (GU_TAB_CONTEXT (g_list_nth_data
                     (gummi->tabmanager->tabs, i))->editor);
 
-    printf ("   ___ \n"
-            "  {o,o}    Thanks for using Gummi!\n"
-            "  |)__)    I welcome your feedback at:\n"
-            "  -\"-\"-    https://github.com/alexandervdm/gummi\n\n");
     return FALSE;
 }
 

@@ -19,6 +19,7 @@ The remaining commits change Gummi's behavior:
 - **Toggle comment:** Edit > Toggle Comment (Ctrl+/) puts `%` in column 0 of every selected line, or removes it when every selected line is already a comment. A selection that mixes comments and other lines is commented, so its comment lines get a second `%`. One Ctrl+Z undoes it.
 - **Compile button:** the toolbar has a Compile button next to Save. It does the same as Document > Compile Document (F9).
 - **Compile log race:** clicking Compile again during a run no longer makes Gummi show a log that the next run has already freed.
+- **Quiet exit:** Gummi no longer prints an ASCII-art owl to the terminal when it quits.
 - **Saved tab marked saved:** saving a tab other than the active one, as autosave and a tab's close button do, no longer marks the active tab as saved. Autosave used to skip the active tab's edits after that, and closing it did not ask to save them.
 - **ISO-8859-1 files:** a file that is not in the locale's encoding loads as ISO-8859-1 without stray text after its end.
 - **Failed saves:** a save that cannot write the file says so and leaves the tab unsaved. Closing a tab or quitting stops instead of discarding the text.
