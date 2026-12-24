@@ -45,11 +45,18 @@ the braces of a reference command. The provider then reads the labels afresh
 from the text of the open tabs and from the files it names with \input, so
 that a label can be referred to before the document is saved or compiled.*/
 
-/*Commands whose argument is a label, or a comma-separated list of them. A
-starred form is recognized too.*/
+/*Commands whose argument is one label, in which a comma is a character like
+any other. A starred form is recognized too, here and in list_commands.*/
 static const gchar* const reference_commands[] = {
     "ref", "eqref", "pageref", "nameref", "autoref", "subref", // LaTeX, hyperref
-    "cref", "Cref", "cpageref", "Cpageref", "namecref", "labelcref", // cleveref
+    "namecref", // cleveref
+    NULL
+};
+
+/*Commands whose argument is a list of labels separated by commas. Those of
+varioref take a list only with cleveref loaded, and one label without it.*/
+static const gchar* const list_commands[] = {
+    "cref", "Cref", "cpageref", "Cpageref", "labelcref", // cleveref
     "vref", "Vref", "vpageref", // varioref
     NULL
 };
@@ -588,14 +595,15 @@ static GuScan* scan_document (GuEditor* ec) {
 
 /*Find the label that cursor is in, in the braces of a reference command on the
 same line. start and end, unless NULL, receive its bounds. end is cursor itself
-unless a brace or comma ends the label: other text after the cursor was there
-before the command and is not part of it.*/
+unless a brace, or a comma in a list, ends the label: other text after the
+cursor was there before the command and is not part of it.*/
 static gboolean find_reference (const GtkTextIter* cursor, GtkTextIter* start,
         GtkTextIter* end) {
     GtkTextIter from = *cursor;
     gchar* line = NULL;
     gchar *key, *command, *p;
     gboolean found = FALSE;
+    gboolean list = FALSE;
 
     gtk_text_iter_set_line_offset (&from, 0);
     line = gtk_text_iter_get_slice (&from, cursor);
@@ -609,13 +617,14 @@ static gboolean find_reference (const GtkTextIter* cursor, GtkTextIter* start,
     *p = '\0';
     while (p > line && g_ascii_isalpha (p[-1])) --p;
     command = p;
-    if (!g_strv_contains (reference_commands, command)) goto cleanup;
+    list = g_strv_contains (list_commands, command);
+    if (!list && !g_strv_contains (reference_commands, command)) goto cleanup;
     while (p > line && p[-1] == '\\') --p;
     /*An even number of backslashes is line breaks followed by plain text.*/
     found = (command - p) % 2 == 1;
 
     if (found && start) {
-        if ((p = strrchr (key, ','))) key = p + 1;
+        if (list && (p = strrchr (key, ','))) key = p + 1;
         key += strspn (key, " \t");
         *start = *cursor;
         gtk_text_iter_backward_chars (start, g_utf8_strlen (key, -1));
@@ -625,9 +634,10 @@ static gboolean find_reference (const GtkTextIter* cursor, GtkTextIter* start,
 
         *end = *cursor;
         while ((c = gtk_text_iter_get_char (end)) && !g_unichar_isspace (c)
-                && !(c < 0x80 && strchr ("{}\\,%", (gchar) c)))
+                && !(c < 0x80 && strchr ("{}\\%", (gchar) c))
+                && !(list && c == ','))
             gtk_text_iter_forward_char (end);
-        if (c != '}' && c != ',') *end = *cursor;
+        if (c != '}' && !(list && c == ',')) *end = *cursor;
     }
 
 cleanup:
