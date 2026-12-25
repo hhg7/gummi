@@ -125,6 +125,8 @@ GuEditor* editor_new (GuMotion* mc) {
                 G_CALLBACK(on_inserted_text), ec);
     ec->sigid[4] = g_signal_connect_after(ec->buffer, "delete-range",
                 G_CALLBACK(on_delete_range), ec);
+    g_signal_connect (ec->buffer, "changed",
+                G_CALLBACK (searchgui_count_soon), NULL);
 
     return ec;
 }
@@ -145,6 +147,7 @@ void editor_destroy (GuEditor* ec) {
 
     completion_detach (ec->view);
     editor_fileinfo_cleanup (ec);
+    g_free (ec->term);
     g_free(ec);
 }
 
@@ -796,74 +799,87 @@ void editor_start_search (GuEditor* ec, const gchar* term,
     editor_search_next (ec, FALSE);
 }
 
+/*Find the first match of term that starts at or after from, or that ends at or before it when searching backwards, and store its bounds in mstart and mend.
+
+limit is the last place a match may end (start, searching backwards), as in gtk_text_iter_forward_search(); NULL lets the search run to the end of the buffer.
+
+A whole-word search that rejects a match resumes one character past the rejected match's start (before its end, searching backwards), not past the whole match, so that a valid match overlapping it is still found: "a-a" in "xa-a-a" at [3,6).*/
+static gboolean editor_find_match (const gchar* term, GtkTextIter from,
+        gboolean backwards, gboolean wholeword, gboolean matchcase,
+        const GtkTextIter* limit, GtkTextIter* mstart, GtkTextIter* mend) {
+    GtkTextSearchFlags flags = matchcase? 0: GTK_TEXT_SEARCH_CASE_INSENSITIVE;
+
+    while (backwards
+            ? gtk_text_iter_backward_search (&from, term, flags, mstart, mend, limit)
+            : gtk_text_iter_forward_search (&from, term, flags, mstart, mend, limit)) {
+        if (!wholeword || (gtk_text_iter_starts_word (mstart)
+                && gtk_text_iter_ends_word (mend)))
+            return TRUE;
+
+        /*Each step moves from by at least one character, since the term is
+        not empty (every caller returns early for ""), so the loop ends. The
+        return values of the moves are ignored: forward_char() returns FALSE
+        on reaching the end iter even though it moved.*/
+        if (backwards) {
+            from = *mend;
+            gtk_text_iter_backward_char (&from);
+        } else {
+            from = *mstart;
+            gtk_text_iter_forward_char (&from);
+        }
+    }
+    return FALSE;
+}
+
+/*Highlight every match of ec->term: the matches editor_count_matches() counts.*/
 void editor_apply_searchtag (GuEditor* ec) {
     GtkTextIter start, mstart, mend;
-    gboolean ret = FALSE;
-
-    gtk_text_buffer_get_start_iter (ec_buffer, &start);
 
     if (gtk_text_tag_table_lookup (ec->editortags, "search"))
         gtk_text_tag_table_remove (ec->editortags, ec->searchtag);
     gtk_text_tag_table_add (ec->editortags, ec->searchtag);
 
-    while (TRUE) {
-		do {
-			ret = gtk_text_iter_forward_search (&start, ec->term,
-	                (ec->matchcase? 0: GTK_TEXT_SEARCH_CASE_INSENSITIVE),
-	                &mstart, &mend, NULL);
-			start = mend;
-		} while (ec->wholeword && ret && (!gtk_text_iter_starts_word(&mstart) ||
-				!gtk_text_iter_ends_word(&mend)));
+    if (!*ec->term)
+        return;
 
-        if (ret) {
-            gtk_text_buffer_apply_tag (ec_buffer, ec->searchtag,
-                    &mstart, &mend);
-//            start =  mend;
-        } else break;
+    gtk_text_buffer_get_start_iter (ec_buffer, &start);
+    while (editor_find_match (ec->term, start, FALSE, ec->wholeword,
+                ec->matchcase, NULL, &mstart, &mend)) {
+        gtk_text_buffer_apply_tag (ec_buffer, ec->searchtag, &mstart, &mend);
+        start = mend;
     }
 }
 
-/*Select the first match of ec->term that starts at or after from, or that ends at or before it when searching backwards.
+/*Count the matches of term in the buffer. Matches do not overlap: "aa" is in "aaaa" twice, as Find steps through it.*/
+guint editor_count_matches (GuEditor* ec, const gchar* term,
+        gboolean wholeword, gboolean matchcase) {
+    GtkTextIter start, mstart, mend;
+    guint count = 0;
 
-limit is the last place a match may end (start, searching backwards), as in gtk_text_iter_forward_search(); NULL lets the search run to the end of the buffer.
+    if (!*term)
+        return 0;
 
-A whole-word search that rejects a match resumes one character past the rejected match's start (before its end, searching backwards), not past the whole match, so that a valid match overlapping it is still found: "a-a" in "xa-a-a" at [3,6).*/
+    gtk_text_buffer_get_start_iter (ec_buffer, &start);
+    while (editor_find_match (term, start, FALSE, wholeword, matchcase, NULL,
+                &mstart, &mend)) {
+        ++count;
+        start = mend;
+    }
+    return count;
+}
+
+/*Select the match of ec->term that editor_find_match() finds from from.*/
 static gboolean editor_search_from (GuEditor* ec, GtkTextIter from,
         gboolean backwards, const GtkTextIter* limit) {
     GtkTextIter mstart, mend;
-    gboolean ret = FALSE;
 
-    while (TRUE) {
-        if (backwards)
-            ret = gtk_text_iter_backward_search (&from, ec->term,
-                    (ec->matchcase? 0: GTK_TEXT_SEARCH_CASE_INSENSITIVE),
-                    &mstart, &mend, limit);
-        else
-            ret = gtk_text_iter_forward_search (&from, ec->term,
-                    (ec->matchcase? 0: GTK_TEXT_SEARCH_CASE_INSENSITIVE),
-                    &mstart, &mend, limit);
-        if (!ret || !ec->wholeword || (gtk_text_iter_starts_word (&mstart)
-                && gtk_text_iter_ends_word (&mend)))
-            break;
+    if (!editor_find_match (ec->term, from, backwards, ec->wholeword,
+                ec->matchcase, limit, &mstart, &mend))
+        return FALSE;
 
-        /*Each step moves from by at least one character, since the term is
-        not empty (editor_search_next() returns early for ""), so the loop
-        ends. The return values of the moves are ignored: forward_char()
-        returns FALSE on reaching the end iter even though it moved.*/
-        if (backwards) {
-            from = mend;
-            gtk_text_iter_backward_char (&from);
-        } else {
-            from = mstart;
-            gtk_text_iter_forward_char (&from);
-        }
-    }
-
-    if (ret) {
-        gtk_text_buffer_select_range (ec_buffer, &mstart, &mend);
-        editor_scroll_to_cursor (ec);
-    }
-    return ret;
+    gtk_text_buffer_select_range (ec_buffer, &mstart, &mend);
+    editor_scroll_to_cursor (ec);
+    return TRUE;
 }
 
 /*Find the next match from the cursor, wrapping around the buffer without asking.
@@ -915,8 +931,10 @@ The widening is the longest match the term can have. A case-sensitive match is e
 void editor_start_replace_next (GuEditor* ec, const gchar* term,
         const gchar* rterm, gboolean backwards, gboolean wholeword,
         gboolean matchcase) {
-    GtkTextIter current, mstart, mend;
-    gboolean ret = FALSE;
+    GtkTextIter sel_start, sel_end, mstart, mend;
+
+    if (!*term)
+        return;
 
     if (!ec->replace_activated) {
         ec->replace_activated = TRUE;
@@ -924,59 +942,44 @@ void editor_start_replace_next (GuEditor* ec, const gchar* term,
         return;
     }
 
-    /* place cursor to the next result */
-    editor_get_current_iter (ec, &current);
+    /*The search starts at the near end of the selection, so that it finds the
+    match that the last click selected.*/
+    gtk_text_buffer_get_selection_bounds (ec_buffer, &sel_start, &sel_end);
+    if (!editor_find_match (term, backwards ? sel_end : sel_start, backwards,
+                wholeword, matchcase, NULL, &mstart, &mend))
+        return;
 
+    gtk_text_buffer_begin_user_action (ec_buffer);
+    gtk_text_buffer_delete (ec_buffer, &mstart, &mend);
+    gtk_text_buffer_insert (ec_buffer, &mstart, rterm, -1);
+    gtk_text_buffer_end_user_action (ec_buffer);
+
+    /*mstart is now past the replacement. The next search starts on the far
+    side of it, so that it does not find the term within the replacement.*/
     if (backwards)
-       ret = gtk_text_iter_backward_search (&current, term,
-                (matchcase? 0: GTK_TEXT_SEARCH_CASE_INSENSITIVE),
-                &mstart, &mend, NULL);
-    else
-       ret = gtk_text_iter_forward_search (&current, term,
-                (matchcase? 0: GTK_TEXT_SEARCH_CASE_INSENSITIVE),
-                &mstart, &mend, NULL);
-
-    if (ret && (!wholeword || (wholeword
-            && gtk_text_iter_starts_word (&mstart)
-            && gtk_text_iter_ends_word (&mend)))) {
-        gtk_text_buffer_begin_user_action (ec_buffer);
-        gtk_text_buffer_delete (ec_buffer, &mstart, &mend);
-        gtk_text_buffer_insert (ec_buffer, &mstart, rterm, -1);
-        gtk_text_buffer_end_user_action (ec_buffer);
-        editor_search_next (ec, FALSE);
-    }
-    return;
+        gtk_text_iter_backward_chars (&mstart, (gint) g_utf8_strlen (rterm, -1));
+    gtk_text_buffer_place_cursor (ec_buffer, &mstart);
+    editor_search_next (ec, FALSE);
 }
 
+/*Replace the matches that editor_count_matches() counts. backwards makes no difference to them.*/
 void editor_start_replace_all (GuEditor* ec, const gchar* term,
         const gchar* rterm, gboolean backwards, gboolean wholeword,
         gboolean matchcase) {
     GtkTextIter start, mstart, mend;
-    gboolean ret = FALSE;
-    gboolean action_started = FALSE;
+
+    if (!*term)
+        return;
 
     gtk_text_buffer_get_start_iter (ec_buffer, &start);
-
-    while (TRUE) {
-        ret = gtk_text_iter_forward_search (&start, term,
-                (matchcase? 0: GTK_TEXT_SEARCH_CASE_INSENSITIVE),
-                &mstart, &mend, NULL);
-
-        if (ret && (!wholeword || (wholeword
-                && gtk_text_iter_starts_word (&mstart)
-                && gtk_text_iter_ends_word (&mend)))) {
-            if (!action_started) {
-                gtk_text_buffer_begin_user_action (ec_buffer);
-                action_started = TRUE;
-            }
-            gtk_text_buffer_delete (ec_buffer, &mstart, &mend);
-            gtk_text_buffer_insert (ec_buffer, &mstart, rterm, -1);
-            start =  mstart;
-        } else break;
+    gtk_text_buffer_begin_user_action (ec_buffer);
+    while (editor_find_match (term, start, FALSE, wholeword, matchcase, NULL,
+                &mstart, &mend)) {
+        gtk_text_buffer_delete (ec_buffer, &mstart, &mend);
+        gtk_text_buffer_insert (ec_buffer, &mstart, rterm, -1);
+        start = mstart;
     }
-    if (action_started) {
-        gtk_text_buffer_end_user_action (ec_buffer);
-    }
+    gtk_text_buffer_end_user_action (ec_buffer);
 }
 
 void editor_get_current_iter (GuEditor* ec, GtkTextIter* current) {

@@ -40,15 +40,18 @@ struct _GuSearchGui {
     GtkWidget* searchwindow;
     GtkEntry* searchentry;
     GtkEntry* replaceentry;
+    GtkLabel* matchcount;
     gboolean backwards;
     gboolean matchcase;
     gboolean wholeword;
     gchar* prev_search;
     gchar* prev_replace;
+    guint count_timer; // source that updates matchcount; 0 = none is waiting
 };
 
 GuSearchGui* searchgui_init (GtkBuilder* builder);
 void searchgui_main (GuSearchGui* gc);
+void searchgui_count_soon (void);
 void on_toggle_matchcase_toggled (GtkWidget* widget, void* user);
 void on_toggle_wholeword_toggled (GtkWidget* widget, void* user);
 void on_toggle_backwards_toggled (GtkWidget* widget, void* user);

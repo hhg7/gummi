@@ -14,6 +14,8 @@ Gummi 0.8.3 does not build on current distributions without fixes, so the first 
 The remaining commits change Gummi's behavior:
 
 - **Search wrap:** Find continues from the other end of the document when it reaches the end, without the "Bottom reached, search from top?" dialog. Whole-word searches no longer skip matches next to a rejected one.
+- **Match count:** the Find window shows how many times the text occurs in the document, such as "7 matches". The count follows the text, the options, the document and the active tab. Find highlights every match that is counted. Using the Find window after closing the last tab no longer crashes Gummi.
+- **Replace:** Replace All with "Match entire word only" no longer stops at the first match that is part of a longer word. Replace with "Search backwards" replaces the selected match, not the one before it. With an empty search text, neither button changes the document.
 - **Compile indicator:** the status bar shows whether a compile is running, succeeded, or reported errors.
 - **Reload on external change:** when another program changes an open file, Gummi offers to reload it, keeping the cursor on the same line, and it reports a file that another program deleted. Autosave does not overwrite another program's change until you have answered. Gummi compares the file's contents, not its modification time, so `touch` raises no question.
 - **Toggle comment:** Edit > Toggle Comment (Ctrl+/) puts `%` in column 0 of every selected line, or removes it when every selected line is already a comment. A selection that mixes comments and other lines is commented, so its comment lines get a second `%`. One Ctrl+Z undoes it.

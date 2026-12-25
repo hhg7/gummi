@@ -112,6 +112,8 @@ void editor_jumpto_search_result (GuEditor* ec, gint direction);
 void editor_start_search (GuEditor* ec, const gchar* term, gboolean backwards,
         gboolean wholeword, gboolean matchcase);
 void editor_apply_searchtag (GuEditor* ec);
+guint editor_count_matches (GuEditor* ec, const gchar* term,
+        gboolean wholeword, gboolean matchcase);
 void editor_search_next (GuEditor* ec, gboolean inverse);
 void editor_start_replace_next (GuEditor* ec, const gchar* term,
         const gchar* rterm, gboolean backwards, gboolean wholeword,
