@@ -13,11 +13,13 @@ gummi_LDADD = $(GUI_LIBS) \
 gummi_SOURCES = biblio.c  biblio.h \
 		completion.c completion.h \
 		configfile.c configfile.h \
+		docstat.c docstat.h \
 		editor.c editor.h \
 		environment.c environment.h \
 		compile/texlive.c compile/texlive.h \
 		compile/latexmk.c compile/latexmk.h \
 		compile/rubber.c compile/rubber.h \
+		gui/gui-docstat.c \
 		gui/gui-menu.c gui/gui-menu.h \
 		gui/gui-tabmanager.c gui/gui-tabmanager.h \
 		gui/gui-import.c gui/gui-import.h \

@@ -42,4 +42,9 @@ void completion_detach (GtkSourceView* view);
 /*Whether cursor is in the braces of a reference or citation command.*/
 gboolean completion_in_reference (const GtkTextIter* cursor);
 
+/*Return the title that starts at p, LaTeX text, as it reads on the page, on one
+line and cut to a length that fits a list. It ends at a closing brace that does
+not match one in it. Returns NULL if the title is blank.*/
+gchar* completion_title_text (const gchar* p);
+
 #endif /* __GUMMI_COMPLETION_H__ */

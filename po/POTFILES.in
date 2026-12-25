@@ -8,6 +8,7 @@ src/compile/rubber.c
 src/compile/rubber.h
 src/compile/texlive.c
 src/compile/texlive.h
+src/gui/gui-docstat.c
 src/gui/gui-import.c
 src/gui/gui-import.h
 src/gui/gui-infoscreen.c
@@ -35,6 +36,8 @@ src/completion.h
 src/configfile.c
 src/configfile.h
 src/constants.h
+src/docstat.c
+src/docstat.h
 src/editor.c
 src/editor.h
 src/environment.c

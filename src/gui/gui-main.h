@@ -45,7 +45,6 @@
 #include "gui-project.h"
 
 #define RECENT_FILES_NUM 5
-#define TEXCOUNT_OUTPUT_LINES 7
 
 /* These macros should be only used in GUI related classes
  * which acted as syntax sugar */

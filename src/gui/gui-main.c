@@ -75,7 +75,7 @@ const gchar* insens_widgets_str[] = {
     "menu_runmakeindex", "menu_runbibtex", "menu_docstat", "menu_spelling",
     "menu_snippets", "menu_edit", "menu_document", "menu_search",
     "menu_cleanup", "menu_page_layout", "menu_togglecomment",
-    "tool_compile"
+    "tool_compile", "tool_docstat"
 };
 
 static gboolean on_disk_check_idle (gpointer user);
@@ -98,24 +98,35 @@ static const struct {
     [COMPILE_NOT_STARTED] = { "compile-not-started", "#c0bfbc", "#000000" }
 };
 
-/*The Compile button: a green pill with white text, like Overleaf's Recompile
-button, until a compile gives it the indicator's color. #098842 is that button's
-color, measured on a screenshot of 2026-12-24. A theme draws its buttons with an
-image, a border and shadows on top of the background color, so each of them is
-turned off.*/
-static const gchar* compile_button_css =
-    "#tool_compile button {"
-    "  background: #098842; color: white; font-weight: 600;"
+/*The toolbar's two text buttons, Compile and DocStat: pills like Overleaf's
+Recompile button. A theme draws its buttons with an image, a border and shadows
+on top of the background color, so each of them is turned off.
+
+Compile is green with white text until a compile gives it the indicator's color.
+#098842 is the color of Overleaf's button, measured on a screenshot of
+2026-12-24. DocStat is the GNOME HIG palette's Blue 4, which no state of Compile
+has. Both are darker under the pointer and darker still while pressed.*/
+static const gchar* pill_button_css =
+    "#tool_compile button, #tool_docstat button {"
+    "  color: white; font-weight: 600;"
     "  border: none; border-radius: 9999px; box-shadow: none;"
     "  text-shadow: none; padding: 2px 16px; margin: 4px 6px; }"
+    "#tool_compile button { background: #098842; }"
     "#tool_compile button:hover { background: #077339; }"
-    "#tool_compile button:active { background: #065c2e; }";
+    "#tool_compile button:active { background: #065c2e; }"
+    "#tool_docstat button { background: #1c71d8; }"
+    "#tool_docstat button:hover { background: shade(#1c71d8, 0.92); }"
+    "#tool_docstat button:active { background: shade(#1c71d8, 0.8); }"
+    "#tool_docstat button:disabled {"
+    "  background: alpha(#1c71d8, 0.5); color: alpha(white, 0.6); }";
 
-/*The button in one state of compile_colors: class, background, text color, class
-and background again. It has no :hover shade, since the pointer is still on the
-button after a click and the color would then differ from the indicator's.*/
+/*The Compile button in one state of compile_colors: class, background and text
+color, then class and background for each of :hover and :active. The hover shade
+is slight, so that the color still reads as the indicator's while the pointer
+rests on the button after a click.*/
 static const gchar* compile_state_css =
     "#tool_compile.%s button { background: %s; color: %s; }"
+    "#tool_compile.%s button:hover { background: shade(%s, 0.92); }"
     "#tool_compile.%s button:active { background: shade(%s, 0.8); }";
 
 /*Without a tab. As specific as the first rule of compile_state_css, so it has to
@@ -195,11 +206,12 @@ GummiGui* gui_init (GtkBuilder* builder) {
 
     g->compilebutton =
         GTK_WIDGET (gtk_builder_get_object (builder, "tool_compile"));
-    GString* button_css = g_string_new (compile_button_css);
+    GString* button_css = g_string_new (pill_button_css);
     for (i = 0; i < G_N_ELEMENTS (compile_colors); ++i)
         g_string_append_printf (button_css, compile_state_css,
                 compile_colors[i].css_class, compile_colors[i].background,
                 compile_colors[i].foreground, compile_colors[i].css_class,
+                compile_colors[i].background, compile_colors[i].css_class,
                 compile_colors[i].background);
     g_string_append (button_css, compile_disabled_css);
 
@@ -797,12 +809,6 @@ void gui_set_hastabs_sensitive (gboolean enable) {
 G_MODULE_EXPORT
 void on_menu_bibupdate_activate (GtkWidget *widget, void * user) {
     biblio_compile_bibliography (gummi->biblio, g_active_editor);
-}
-
-G_MODULE_EXPORT
-gboolean on_docstats_close_clicked (GtkWidget* widget, void* user) {
-    gtk_widget_hide (GTK_WIDGET (gui->docstatswindow));
-    return TRUE;
 }
 
 G_MODULE_EXPORT

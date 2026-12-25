@@ -374,6 +374,15 @@ static gchar* plain_text (const gchar* p) {
     return shorten (out);
 }
 
+gchar* completion_title_text (const gchar* p) {
+    const gchar* end = find_close (p, '}');
+    gchar* title = end ? g_strndup (p, end - p) : g_strdup (p);
+    gchar* text = plain_text (title);
+
+    g_free (title);
+    return text;
+}
+
 /*Return the row of an equation that starts at p as written, on one line and cut
 to LABEL_TEXT_MAX, without its label, its alignment marks and the \begin and
 \end of what it nests. That is enough to recognize an equation by.*/
