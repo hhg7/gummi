@@ -417,6 +417,9 @@ static gchar* equation_text (const gchar* p) {
             }
             g_free (name);
             g_free (argument);
+        } else if (*p == '\\' && g_ascii_isspace (p[1])) { // a space
+            append_space (out);
+            p += 2;
         } else if (*p == '\\') {
             g_string_append_c (out, *p++);
             /*The rest of a character of more than one byte follows by itself.*/

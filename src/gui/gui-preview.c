@@ -548,8 +548,14 @@ gboolean on_document_compiled (gpointer data) {
         g_mutex_lock (&latex->result_mutex);
         gchar* log = g_strdup (latex->compilelog);
         memcpy (lines, latex->errorlines, sizeof (latex->errorlines));
+        gboolean bib_flawed = latex->bib_flawed;
         g_mutex_unlock (&latex->result_mutex);
         gboolean failed = (lines[0] != 0);
+
+        biblio_update (gummi->biblio, editor);
+        if (bib_flawed && !failed)
+            statusbar_set_message (_("bibtex reported an error in the "
+                                     "bibliography: see the build log"));
 
         editor_apply_errortags (editor, lines);
         gui_buildlog_set_text (log);
@@ -1547,6 +1553,11 @@ void previewgui_reset (GuPreviewGui* pc) {
     /* reset uri */
     g_free (pc->uri);
     pc->uri = NULL;
+
+    /*Here for a document just opened or switched to, whose compile may be
+    paused or fail; each compile updates the pane as well.*/
+    if (gummi_get_active_editor ())
+        biblio_update (gummi->biblio, gummi_get_active_editor ());
 
     gummi->latex->modified_since_compile = TRUE;
     previewgui_stop_preview (pc);

@@ -43,6 +43,9 @@ struct _GuLatex {
     /* use fixed size for errorlines in consider of performance */
     gint errorlines[BUFSIZ];
     gchar* compilelog;
+    /*Whether bibtex reported an error in the last run but made a list of
+    references all the same. Guarded by result_mutex.*/
+    gboolean bib_flawed;
     gboolean modified_since_compile;
 
     int tex_version;

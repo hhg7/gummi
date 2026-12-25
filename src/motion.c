@@ -103,7 +103,11 @@ void motion_resume_compile_thread (GuMotion* m) {
 }
 
 void motion_kill_typesetter (GuMotion* m) {
-    if (*m->typesetter_pid) {
+    /*Read once: the compile thread sets it to 0 when the typesetter exits, as it
+    does soon after pkill below, and kill (0) would end Gummi itself.*/
+    const pid_t pid = *m->typesetter_pid;
+
+    if (pid) {
         /*Before the signals, so that the compile thread, which wakes when the
         typesetter exits, always finds the flag set.*/
         g_atomic_int_set (&m->typesetter_killed, 1);
@@ -113,12 +117,12 @@ void motion_kill_typesetter (GuMotion* m) {
          * function for killing a process), so use pkill for now. For
          * win32 there's currently nothing we can do about it. */
 #ifndef WIN32
-        gchar* command = g_strdup_printf("pkill -15 -P %d", *m->typesetter_pid);
+        gchar* command = g_strdup_printf("pkill -15 -P %d", pid);
         system(command);
         g_free(command);
 
         /* Make sure typesetter command is terminated */
-        if (kill(*m->typesetter_pid, 15)) {
+        if (kill(pid, 15)) {
             slog(L_ERROR, "Could not kill process: %s\n",
                                     g_strerror(errno));
         }
@@ -133,7 +137,7 @@ void motion_kill_typesetter (GuMotion* m) {
 #endif
 
 
-        slog(L_DEBUG, "Typeseter[pid=%d]: Killed\n", *m->typesetter_pid);
+        slog(L_DEBUG, "Typeseter[pid=%d]: Killed\n", pid);
         *m->typesetter_pid = 0;
 
         /* XXX: Ugly hack: delay compile signal */

@@ -92,6 +92,8 @@ gint tabmanager_remove_tab (GuTabContext* tab) {
 
     editor_destroy (tab->editor);
     gtk_notebook_remove_page (g_tabnotebook, position);
+    /*The notebook goes on showing the same page when another one is closed.*/
+    tabmanager_set_active_tab (gtk_notebook_get_current_page (g_tabnotebook));
     g_free (tab);
     return (total - 1); // return number of remaining tabs
 }

@@ -163,8 +163,8 @@ void on_menu_close_activate (GtkWidget *widget, void* user) {
     else if (GTK_RESPONSE_CANCEL == ret || GTK_RESPONSE_DELETE_EVENT == ret)
         return;
 
-    // kill typesetter thread
-    motion_kill_typesetter(gummi->motion);
+    /*The typesetter only ever runs for the active tab.*/
+    if (tab == g_active_tab) motion_kill_typesetter (gummi->motion);
 
     // remove tab:
     gint remaining_tabs = tabmanager_remove_tab (tab);

@@ -61,7 +61,6 @@ struct _GuEditor {
     gchar* basename;
     gchar* pdffile;
     gchar* workfile;
-    gchar* bibfile;
     gchar* projfile;
     /*SHA-256 of filename's bytes as Gummi last read, wrote or showed them, so
     that a change by another program can be told from Gummi's own saves; NULL
@@ -97,7 +96,6 @@ gchar* editor_disk_checksum (const gchar* data, gsize length);
 void editor_disk_stamp_set (GuEditor* ec, const gchar* seen);
 void editor_disk_stamp_update (GuEditor* ec);
 GuDiskState editor_disk_state (GuEditor* ec, gchar** seen);
-gboolean editor_fileinfo_update_biblio (GuEditor* ec,  const gchar* filename);
 void editor_destroy (GuEditor* ec);
 void editor_sourceview_config (GuEditor* ec);
 void editor_activate_spellchecking (GuEditor* ec, gboolean status);

@@ -46,10 +46,18 @@ struct _GuBiblio {
     GtkEntry* list_filter;
     gchar* basename;
     double progressval;
+    gchar* state; // files listed, with their times and sizes; NULL = none yet
 };
 
 GuBiblio* biblio_init (GtkBuilder* builder);
-gboolean biblio_detect_bibliography (GuEditor* ec);
+/*Return the files that \bibliography{a,b} in text names, with .bib added, as a
+list to free with g_strfreev(). *line, unless line is NULL, becomes the number
+of the first such line, or 0 without one.*/
+gchar** biblio_find_databases (const gchar* text, gint* line);
+
+/*Show the bibliography that the document in ec names in the Bibliography pane.
+Returns whether one of its files exists.*/
+gboolean biblio_update (GuBiblio* bc, GuEditor* ec);
 gboolean biblio_compile_bibliography (GuBiblio* bc, GuEditor* ec);
 int biblio_parse_entries (GuBiblio* bc, gchar *bib_content);
 

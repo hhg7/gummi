@@ -438,6 +438,16 @@ editor.c watches each tab's file and calls gui_check_disk_change() when the
 active tab's file changes; switching tabs and the main window regaining focus
 call it too.*/
 
+/*Scroll the view that data is to its "gummi-reload-top" mark.*/
+static gboolean on_reload_laid_out (gpointer data) {
+    GtkTextView* view = GTK_TEXT_VIEW (data);
+    GtkTextMark* mark = gtk_text_buffer_get_mark (
+            gtk_text_view_get_buffer (view), "gummi-reload-top");
+
+    if (mark) gtk_text_view_scroll_to_mark (view, mark, 0.0, TRUE, 0.0, 0.0);
+    return G_SOURCE_REMOVE;
+}
+
 /*Replace tab's buffer with its file on disk, keeping the cursor and the top of
 the view on the same line numbers. Returns FALSE, having shown why, if the file
 could not be read.
@@ -526,6 +536,11 @@ static gboolean gui_reload_file (GuTabContext* tab) {
     else
         gtk_text_buffer_move_mark (buffer, top_mark, &iter);
     gtk_text_view_scroll_to_mark (view, top_mark, 0.0, TRUE, 0.0, 0.0);
+    /*Once more when the view has laid out every line, which it does in an idle
+    callback of a higher priority: until then it takes the lines above the mark
+    to have no height, and the scroll ends far above.*/
+    gdk_threads_add_idle_full (G_PRIORITY_LOW, on_reload_laid_out,
+                               g_object_ref (view), g_object_unref);
 
     gui_set_filename_display (tab, TRUE, TRUE);
     status = g_strdup_printf (_("Reloaded %s"), ec->filename);
@@ -883,47 +898,12 @@ void on_button_biblio_compile_clicked (GtkWidget* widget, void* user) {
 
 G_MODULE_EXPORT
 void on_button_biblio_detect_clicked (GtkWidget* widget, void* user) {
-    gchar* text = 0;
-    gchar* str = 0;
-    gchar* basename = 0;
-    GError* err = NULL;
-    gint number = 0;
-
     gummi->biblio->progressval = 0.0;
     g_timeout_add (2, on_bibprogressbar_update, widget);
-    gtk_list_store_clear (gummi->biblio->list_biblios);
 
-    if (biblio_detect_bibliography (g_active_editor)) {
-        editor_insert_bib (g_active_editor, g_active_editor->bibfile);
-        if (!g_file_get_contents(g_active_editor->bibfile, &text, NULL, &err)) {
-            slog (L_G_ERROR, "g_file_get_contents (): %s\n", err->message);
-            g_error_free (err);
-            return;
-        }
-
-        gtk_widget_set_sensitive
-                    (GTK_WIDGET(gummi->biblio->list_filter), TRUE);
-
-        number = biblio_parse_entries (gummi->biblio, text);
-        basename = g_path_get_basename (g_active_editor->bibfile);
-        gtk_label_set_text (gummi->biblio->filenm_label, basename);
-        str = g_strdup_printf ("%d", number);
-        gtk_label_set_text (gummi->biblio->refnr_label, str);
-        g_free (str);
-        // NOTE gtk3s bar doesn't place text inside the widget anymore :/
-        //gtk_progress_bar_set_text (gummi->biblio->progressbar, str);
-        g_free (basename);
-    }
-    else {
-        gtk_widget_set_sensitive
-                    (GTK_WIDGET(gummi->biblio->list_filter), FALSE);
+    if (!biblio_update (gummi->biblio, g_active_editor)) {
         statusbar_set_message
         (_("No bibliography file detected in document.."));
-        // NOTE gtk3s bar doesn't place text inside the widget anymore :/
-        //gtk_progress_bar_set_text (gummi->biblio->progressbar,
-        //        _("no bibliography file detected"));
-        gtk_label_set_text (gummi->biblio->filenm_label, _("none"));
-        gtk_label_set_text (gummi->biblio->refnr_label, _("N/A"));
     }
 }
 

@@ -74,7 +74,6 @@ GuEditor* editor_new (GuMotion* mc) {
     ec->basename = NULL;   /* use this to form .dvi/.ps/.log etc. files */
     ec->pdffile = NULL;
     ec->workfile = NULL;
-    ec->bibfile = NULL;
     ec->projfile = NULL;
 
     GtkSourceLanguageManager* manager = gtk_source_language_manager_new ();
@@ -417,18 +416,6 @@ void editor_fileinfo_update (GuEditor* ec, const gchar* filename) {
         ec->basename = g_strdup (ec->fdname);
         ec->pdffile =  g_strdup_printf ("%s.pdf", ec->fdname);
     }
-}
-
-gboolean editor_fileinfo_update_biblio (GuEditor* ec,  const gchar* filename) {
-    g_free (ec->bibfile);
-
-    if (ec->filename && !g_path_is_absolute (filename)) {
-        gchar* dirname = g_path_get_dirname (ec->filename);
-        ec->bibfile = g_build_filename (dirname, filename, NULL);
-        g_free (dirname);
-    } else
-        ec->bibfile = g_strdup (filename);
-    return utils_path_exists (ec->bibfile);
 }
 
 void editor_fileinfo_cleanup (GuEditor* ec) {

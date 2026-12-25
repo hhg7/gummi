@@ -279,7 +279,7 @@ gboolean iofunctions_autosave_cb (void *user) {
     GuTabContext* tab;
     GuEditor *ec;
     gchar *text;
-    gchar *status;
+    gchar *failure = NULL; // about the last tab that could not be saved
     GError *err = NULL;
 
     GList *tabs = gummi_get_all_tabs();
@@ -307,10 +307,9 @@ gboolean iofunctions_autosave_cb (void *user) {
                 GDK lock that gtk_dialog_run() needs. The tab stays unsaved,
                 so the next autosave tries again and closing the tab asks to
                 save it.*/
-                status = g_strdup_printf (_("Autosave of %s failed: %s"),
-                                          ec->filename, err->message);
-                statusbar_set_message (status);
-                g_free (status);
+                g_free (failure);
+                failure = g_strdup_printf (_("Autosave of %s failed: %s"),
+                                           ec->filename, err->message);
                 g_clear_error (&err);
                 continue;
             }
@@ -320,5 +319,8 @@ gboolean iofunctions_autosave_cb (void *user) {
             gui_set_filename_display (tab, TRUE, TRUE);
        }
     }
+    /*Last, so that "Saving ..." of another tab does not cover it.*/
+    if (failure) statusbar_set_message (failure);
+    g_free (failure);
     return TRUE;
 }

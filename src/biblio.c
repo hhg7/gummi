@@ -27,6 +27,8 @@
  * OTHER DEALINGS IN THE SOFTWARE.
  */
 
+#include <glib/gi18n.h>
+#include <glib/gstdio.h>
 #include <gtk/gtk.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -62,34 +64,128 @@ GuBiblio* biblio_init (GtkBuilder* builder) {
     return b;
 }
 
-gboolean biblio_detect_bibliography (GuEditor* ec) {
-    gchar* content = NULL;
-    gchar* bibfn = NULL;
-    gchar** result = NULL;
-    GMatchInfo *match_info;
-    GRegex* bib_regex = NULL;
-    gboolean state = FALSE;
+/*Return a copy of text without its comments, whose lines keep their numbers.
 
-    content = editor_grab_buffer (ec);
-    bib_regex = g_regex_new ("^[^%]*\\\\bibliography{\\s*([^{}\\s]*)\\s*}",
-        G_REGEX_MULTILINE, 0, NULL);
-    if (g_regex_match (bib_regex, content, 0, &match_info)) {
-        result = g_match_info_fetch_all (match_info);
-        if (result[1]) {
-            if (!STR_EQU (result[1] +strlen (result[1]) -4, ".bib"))
-                bibfn = g_strconcat (result[1], ".bib", NULL);
-            else
-                bibfn = g_strdup (result[1]);
-            state = editor_fileinfo_update_biblio (ec, bibfn);
-            g_free (bibfn);
+A \% is a percent sign, but the % in \\% starts a comment, so a backslash is
+taken together with what follows it.*/
+static gchar* strip_comments (const gchar* text) {
+    GString* out = g_string_sized_new (strlen (text));
+
+    while (*text) {
+        if (*text == '%') {
+            text += strcspn (text, "\n");
+            continue;
         }
-        slog (L_INFO, "Detect bibliography file: %s\n", ec->bibfile);
-        g_strfreev (result);
+        if (*text == '\\' && text[1]) g_string_append_c (out, *text++);
+        g_string_append_c (out, *text++);
     }
-    g_free (content);
-    g_match_info_free (match_info);
-    g_regex_unref (bib_regex);
-    return state;
+    return g_string_free (out, FALSE);
+}
+
+gchar** biblio_find_databases (const gchar* text, gint* line) {
+    GPtrArray* files = g_ptr_array_new ();
+    gchar* code = strip_comments (text);
+    GRegex* regex = g_regex_new ("\\\\bibliography\\s*\\{([^}]+)\\}",
+                                 G_REGEX_RAW, 0, NULL);
+    GMatchInfo* match = NULL;
+
+    if (line) *line = 0;
+    g_regex_match (regex, code, 0, &match);
+    while (g_match_info_matches (match)) {
+        gchar* argument = g_match_info_fetch (match, 1);
+        gchar** names = g_strsplit (argument, ",", -1);
+        gint start = 0;
+
+        g_match_info_fetch_pos (match, 0, &start, NULL);
+        if (line && *line == 0) {
+            *line = 1;
+            for (gint i = 0; i < start; ++i) *line += (code[i] == '\n');
+        }
+        for (gchar** name = names; *name; ++name) {
+            g_strstrip (*name);
+            /*#1 is a parameter in the definition of a macro.*/
+            if (**name == '\0' || strchr (*name, '#')) continue;
+            g_ptr_array_add (files, g_str_has_suffix (*name, ".bib")
+                    ? g_strdup (*name) : g_strconcat (*name, ".bib", NULL));
+        }
+        g_strfreev (names);
+        g_free (argument);
+        g_match_info_next (match, NULL);
+    }
+    g_match_info_free (match);
+    g_regex_unref (regex);
+    g_free (code);
+    g_ptr_array_add (files, NULL);
+    return (gchar**) g_ptr_array_free (files, FALSE);
+}
+
+gboolean biblio_update (GuBiblio* bc, GuEditor* ec) {
+    gchar* text = editor_grab_buffer (ec);
+    gchar** files = biblio_find_databases (text, NULL);
+    gchar* dir = ec->filename ? g_path_get_dirname (ec->filename) : NULL;
+    GPtrArray* paths = g_ptr_array_new_with_free_func (g_free);
+    GString* state = g_string_new (NULL);
+    GString* label = g_string_new (NULL);
+    gboolean found = FALSE;
+
+    for (gchar** file = files; *file; ++file) {
+        GStatBuf now;
+        gchar* name = g_path_get_basename (*file);
+        /*A document never saved has no directory for a relative name.*/
+        gchar* path = (dir || g_path_is_absolute (*file))
+                ? g_canonicalize_filename (*file, dir) : NULL;
+        gboolean exists = path && g_stat (path, &now) == 0
+                && S_ISREG (now.st_mode);
+
+        if (label->len) g_string_append (label, ", ");
+        if (exists) {
+            g_string_append (label, name);
+            g_string_append_printf (state, "%s %ld.%09ld %ld\n", path,
+                    (long) now.st_mtim.tv_sec, (long) now.st_mtim.tv_nsec,
+                    (long) now.st_size);
+            g_ptr_array_add (paths, g_strdup (path));
+            found = TRUE;
+        } else {
+            g_string_append_printf (label, _("%s (missing)"), name);
+            g_string_append_printf (state, "%s missing\n", *file);
+        }
+        g_free (path);
+        g_free (name);
+    }
+
+    /*Filled again only after a change, which keeps the selected entry and the
+    place in the list through a compile.*/
+    if (!bc->state || !STR_EQU (bc->state, state->str)) {
+        gint number = 0;
+        gchar* count = NULL;
+
+        gtk_list_store_clear (bc->list_biblios);
+        for (guint i = 0; i < paths->len; ++i) {
+            gchar* content = NULL;
+            if (g_file_get_contents (g_ptr_array_index (paths, i), &content,
+                                     NULL, NULL)) {
+                gchar* valid = g_utf8_make_valid (content, -1);
+                number += biblio_parse_entries (bc, valid);
+                g_free (valid);
+                g_free (content);
+            }
+        }
+        count = found ? g_strdup_printf ("%d", number) : g_strdup (_("N/A"));
+        gtk_label_set_text (bc->filenm_label,
+                            label->len ? label->str : _("none"));
+        gtk_label_set_text (bc->refnr_label, count);
+        gtk_widget_set_sensitive (GTK_WIDGET (bc->list_filter), found);
+        g_free (count);
+        g_free (bc->state);
+        bc->state = g_strdup (state->str);
+    }
+    g_string_free (label, TRUE);
+    g_string_free (state, TRUE);
+    g_ptr_array_free (paths, TRUE);
+    g_free (dir);
+    g_strfreev (files);
+    g_free (text);
+    return found;
 }
 
 gboolean biblio_compile_bibliography (GuBiblio* bc, GuEditor* ec) {
@@ -147,7 +243,8 @@ int biblio_parse_entries (GuBiblio* bc, gchar *bib_content) {
         "@proceedings|@techreport|@unpublished)([^@]*)",
         (G_REGEX_CASELESS | G_REGEX_DOTALL), 0, NULL);
 
-    subregex_ident = g_regex_new ("@.+{([^,]+),", 0, 0, NULL);
+    /*The first brace: an entry on one line has others behind it.*/
+    subregex_ident = g_regex_new ("@[^{]+{\\s*([^,\\s]+)\\s*,", 0, 0, NULL);
     subregex_title = g_regex_new
 		("[^book]title[\\s]*=[\\s]*(.*)", G_REGEX_CASELESS, 0, NULL);
     subregex_author = g_regex_new
