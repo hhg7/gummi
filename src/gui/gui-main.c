@@ -82,17 +82,45 @@ static gboolean on_disk_check_idle (gpointer user);
 static void on_mainwindow_active (GObject* window, GParamSpec* pspec,
                                   gpointer user);
 
+/*Colors of the compile indicator and the Compile button, by GuCompileState.
+
+The backgrounds are the GNOME HIG palette's Yellow 2, Green 3, Red 3 and Light 4,
+each with the text color (black or white) that reads on it. COMPILE_UNKNOWN has
+no entry: the indicator is then hidden and the button has its own green.*/
+static const struct {
+    const gchar* css_class; // on the Compile button while in this state
+    const gchar* background;
+    const gchar* foreground;
+} compile_colors[] = {
+    [COMPILE_RUNNING] = { "compile-running", "#f6d32d", "#000000" },
+    [COMPILE_OK] = { "compile-ok", "#33d17a", "#000000" },
+    [COMPILE_FAILED] = { "compile-failed", "#e01b24", "#ffffff" },
+    [COMPILE_NOT_STARTED] = { "compile-not-started", "#c0bfbc", "#000000" }
+};
+
 /*The Compile button: a green pill with white text, like Overleaf's Recompile
-button. #098842 is that button's color, measured on a screenshot of 2026-12-24.
-A theme draws its buttons with an image, a border and shadows on top of the
-background color, so each of them is turned off.*/
+button, until a compile gives it the indicator's color. #098842 is that button's
+color, measured on a screenshot of 2026-12-24. A theme draws its buttons with an
+image, a border and shadows on top of the background color, so each of them is
+turned off.*/
 static const gchar* compile_button_css =
     "#tool_compile button {"
     "  background: #098842; color: white; font-weight: 600;"
     "  border: none; border-radius: 9999px; box-shadow: none;"
     "  text-shadow: none; padding: 2px 16px; margin: 4px 6px; }"
     "#tool_compile button:hover { background: #077339; }"
-    "#tool_compile button:active { background: #065c2e; }"
+    "#tool_compile button:active { background: #065c2e; }";
+
+/*The button in one state of compile_colors: class, background, text color, class
+and background again. It has no :hover shade, since the pointer is still on the
+button after a click and the color would then differ from the indicator's.*/
+static const gchar* compile_state_css =
+    "#tool_compile.%s button { background: %s; color: %s; }"
+    "#tool_compile.%s button:active { background: shade(%s, 0.8); }";
+
+/*Without a tab. As specific as the first rule of compile_state_css, so it has to
+come after it to win.*/
+static const gchar* compile_disabled_css =
     "#tool_compile button:disabled {"
     "  background: alpha(#098842, 0.5); color: alpha(white, 0.6); }";
 
@@ -165,8 +193,19 @@ GummiGui* gui_init (GtkBuilder* builder) {
         g->insens_widgets[i] =
             GTK_WIDGET(gtk_builder_get_object (builder, insens_widgets_str[i]));
 
+    g->compilebutton =
+        GTK_WIDGET (gtk_builder_get_object (builder, "tool_compile"));
+    GString* button_css = g_string_new (compile_button_css);
+    for (i = 0; i < G_N_ELEMENTS (compile_colors); ++i)
+        g_string_append_printf (button_css, compile_state_css,
+                compile_colors[i].css_class, compile_colors[i].background,
+                compile_colors[i].foreground, compile_colors[i].css_class,
+                compile_colors[i].background);
+    g_string_append (button_css, compile_disabled_css);
+
     GtkCssProvider* css = gtk_css_provider_new ();
-    gtk_css_provider_load_from_data (css, compile_button_css, -1, NULL);
+    gtk_css_provider_load_from_data (css, button_css->str, -1, NULL);
+    g_string_free (button_css, TRUE);
     gtk_style_context_add_provider_for_screen (
             gtk_widget_get_screen (GTK_WIDGET (g->mainwindow)),
             GTK_STYLE_PROVIDER (css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
@@ -1245,41 +1284,44 @@ gboolean statusbar_del_message (void* user) {
     return FALSE;
 }
 
-/*Show state on the compile indicator, naming the typesetter of the run.
+/*Give the Compile button the color of state; COMPILE_UNKNOWN restores its own.*/
+static void compile_button_set_state (GuCompileState state) {
+    GtkStyleContext* style = gtk_widget_get_style_context (gui->compilebutton);
+
+    for (guint i = 0; i < G_N_ELEMENTS (compile_colors); ++i) {
+        if (i == state)
+            gtk_style_context_add_class (style, compile_colors[i].css_class);
+        else
+            gtk_style_context_remove_class (style, compile_colors[i].css_class);
+    }
+}
+
+/*Show state on the compile indicator, naming the typesetter of the run, and on
+the Compile button.
 
 Runs on the main thread only: the compile thread reaches it through
 statusbar_queue_compile_state(). The typesetter's name is
 gui->compiletypesetter, which on_compile_state() takes from the run itself, so
-changing the typesetter in Preferences during a run does not relabel it. The colors are the GNOME HIG
-palette's Yellow 2, Green 3, Red 3 and Light 4, each with the text color (black
-or white) that reads on it.*/
+changing the typesetter in Preferences during a run does not relabel it.*/
 void statusbar_set_compile_state (GuCompileState state) {
     const gchar* typesetter = gui->compiletypesetter ? gui->compiletypesetter
                                                      : "";
-    const gchar* background = NULL;
-    const gchar* foreground = NULL;
     gchar* text = NULL;
     gchar* markup = NULL;
 
+    compile_button_set_state (state);
+
     switch (state) {
         case COMPILE_RUNNING:
-            background = "#f6d32d";
-            foreground = "#000000";
             text = g_strdup_printf (_("Compiling with %s…"), typesetter);
             break;
         case COMPILE_OK:
-            background = "#33d17a";
-            foreground = "#000000";
             text = g_strdup_printf (_("Compiled with %s"), typesetter);
             break;
         case COMPILE_FAILED:
-            background = "#e01b24";
-            foreground = "#ffffff";
             text = g_strdup_printf (_("%s reported errors"), typesetter);
             break;
         case COMPILE_NOT_STARTED:
-            background = "#c0bfbc";
-            foreground = "#000000";
             text = g_strdup (_("Not compiled: no \\documentclass"));
             break;
         case COMPILE_UNKNOWN:
@@ -1290,7 +1332,8 @@ void statusbar_set_compile_state (GuCompileState state) {
     /*The spaces pad the colored block, since a Pango span has no padding.*/
     markup = g_markup_printf_escaped (
             "<span background=\"%s\" foreground=\"%s\">  %s  </span>",
-            background, foreground, text);
+            compile_colors[state].background, compile_colors[state].foreground,
+            text);
     gtk_label_set_markup (gui->compilelabel, markup);
     gtk_widget_show (GTK_WIDGET (gui->compilelabel));
 

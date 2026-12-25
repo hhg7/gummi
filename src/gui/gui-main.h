@@ -99,9 +99,11 @@ struct _GummiGui {
     GtkLabel* compilelabel; // compile indicator, packed into statusbar
     gchar* compiletypesetter; // typesetter of the run the indicator shows, owned
     gchar* recent_list[5];
+    GtkWidget* compilebutton; // toolbar button, colored like the indicator
 };
 
-/*State shown by the compile indicator at the right end of the status bar.*/
+/*State shown by the compile indicator at the right end of the status bar, and by
+the color of the toolbar's Compile button.*/
 typedef enum _GuCompileState {
     COMPILE_RUNNING = 0, // the typesetter has been started and has not returned
     COMPILE_OK,          // the last run finished without errors
