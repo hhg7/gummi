@@ -290,6 +290,12 @@ void on_menu_delete_activate (GtkWidget *widget, void *user) {
 }
 
 G_MODULE_EXPORT
+void on_menu_deleteline_activate (GtkWidget *widget, void *user) {
+    /*The item is insensitive without a tab; this covers a call that bypasses it.*/
+    if (g_active_editor) editor_delete_line (g_active_editor);
+}
+
+G_MODULE_EXPORT
 void on_menu_selectall_activate (GtkWidget *widget, void *user) {
     GtkTextIter start, end;
     gtk_text_buffer_get_bounds (g_e_buffer, &start, &end);

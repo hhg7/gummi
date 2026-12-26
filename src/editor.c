@@ -769,6 +769,48 @@ void editor_toggle_comment (GuEditor* ec) {
         gtk_text_buffer_select_range (ec_buffer, &end, &start);
 }
 
+/*Delete the cursor's line, or every line that the selection touches, except one
+where it ends at column 0. The cursor goes to the start of the line that follows,
+or of the one before if the last line was deleted. One Undo reverts it.
+
+This is what Ctrl+D does in gedit 48.1, whose text view (libgedit-tepl 6.13.0,
+tepl/tepl-view.c) replaces GTK's own way of deleting a line: GTK's leaves an
+empty line behind.*/
+void editor_delete_line (GuEditor* ec) {
+    GtkTextIter start, end, cursor;
+    gint first, last;
+
+    gtk_text_buffer_get_selection_bounds (ec_buffer, &start, &end);
+    first = gtk_text_iter_get_line (&start);
+    last = gtk_text_iter_get_line (&end);
+    if (last > first && gtk_text_iter_starts_line (&end)) last--;
+
+    gtk_text_buffer_get_iter_at_line (ec_buffer, &start, first);
+    if (last + 1 < gtk_text_buffer_get_line_count (ec_buffer)) {
+        gtk_text_buffer_get_iter_at_line (ec_buffer, &end, last + 1);
+    } else {
+        /*No line break follows the last line, so the one before it goes.*/
+        gtk_text_buffer_get_end_iter (ec_buffer, &end);
+        if (first > 0) {
+            gtk_text_buffer_get_iter_at_line (ec_buffer, &start, first - 1);
+            /*forward_to_line_end() on an empty line moves on to the end of
+            the next line, hence the check.*/
+            if (!gtk_text_iter_ends_line (&start))
+                gtk_text_iter_forward_to_line_end (&start);
+        }
+    }
+    /*Text that an input method is still composing belongs to the old place.*/
+    gtk_text_view_reset_im_context (ec_view);
+    cursor = start;
+    gtk_text_iter_set_line_offset (&cursor, 0);
+    gtk_text_buffer_begin_user_action (ec_buffer);
+    gtk_text_buffer_place_cursor (ec_buffer, &cursor);
+    gtk_text_buffer_delete (ec_buffer, &start, &end);
+    gtk_text_buffer_end_user_action (ec_buffer);
+    gtk_text_view_scroll_mark_onscreen (ec_view,
+            gtk_text_buffer_get_insert (ec_buffer));
+}
+
 void editor_apply_errortags (GuEditor* ec, gint* lines) {
     GtkTextIter start, end;
     gint count = 0;
