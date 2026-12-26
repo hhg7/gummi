@@ -110,7 +110,9 @@ void tabmanager_set_active_tab (int position) {
         g_active_editor =
             GU_TAB_CONTEXT (g_list_nth_data (g_tabs, position))->editor;
     }
+    gotogui_close (gui->gotogui);
     searchgui_count_soon ();
+    statusbar_update_position ();
 }
 
 

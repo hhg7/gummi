@@ -37,6 +37,7 @@
 #include "gui-import.h"
 #include "gui-prefs.h"
 #include "gui-preview.h"
+#include "gui-goto.h"
 #include "gui-search.h"
 #include "gui-snippets.h"
 #include "gui-tabmanager.h"
@@ -66,6 +67,7 @@ struct _GummiGui {
     GuPrefsGui* prefsgui;
     GuPreviewGui* previewgui;
     GuSearchGui* searchgui;
+    GuGotoGui* gotogui;
     GuSnippetsGui* snippetsgui;
     GuTabmanagerGui* tabmanagergui;
     GuInfoscreenGui* infoscreengui;
@@ -96,13 +98,15 @@ struct _GummiGui {
 
     guint statusid;
     GtkLabel* compilelabel; // compile indicator, packed into statusbar
+    GtkLabel* positionlabel; // line and column of the cursor, right of it
+    GtkLabel* overwritelabel; // INS or OVR, at the right end
     gchar* compiletypesetter; // typesetter of the run the indicator shows, owned
     gchar* recent_list[5];
     GtkWidget* compilebutton; // toolbar button, colored like the indicator
 };
 
-/*State shown by the compile indicator at the right end of the status bar, and by
-the color of the toolbar's Compile button.*/
+/*State shown by the compile indicator, left of the cursor's position in the
+status bar, and by the color of the toolbar's Compile button.*/
 typedef enum _GuCompileState {
     COMPILE_RUNNING = 0, // the typesetter has been started and has not returned
     COMPILE_OK,          // the last run finished without errors
@@ -146,7 +150,7 @@ void on_tool_textstyle_right_activate (GtkWidget* widget, void* user);
 void on_button_template_add_clicked (GtkWidget* widget, void* user);
 void on_button_template_remove_clicked (GtkWidget* widget, void* user);
 void on_button_template_open_clicked (GtkWidget* widget, void* user);
-void on_button_template_close_clicked (GtkWidget* widget, void* user);
+gboolean on_button_template_close_clicked (GtkWidget* widget, void* user);
 void on_template_rowitem_edited (GtkWidget* widget, gchar *path, gchar* filenm,
         void* user);
 void gui_recover_from_swapfile (const gchar* filename);
@@ -175,6 +179,7 @@ void display_recent_files (GummiGui* gui);
 void gui_buildlog_set_text (const gchar *message);
 void statusbar_set_message (const gchar* message);
 gboolean statusbar_del_message (void* user);
+void statusbar_update_position (void);
 void statusbar_set_compile_state (GuCompileState state);
 void statusbar_queue_compile_state (guint serial, GuCompileState state,
                                     const gchar* typesetter);

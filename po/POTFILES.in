@@ -9,6 +9,8 @@ src/compile/rubber.h
 src/compile/texlive.c
 src/compile/texlive.h
 src/gui/gui-docstat.c
+src/gui/gui-goto.c
+src/gui/gui-goto.h
 src/gui/gui-import.c
 src/gui/gui-import.h
 src/gui/gui-infoscreen.c

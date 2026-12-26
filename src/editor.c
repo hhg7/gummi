@@ -128,6 +128,16 @@ GuEditor* editor_new (GuMotion* mc) {
     g_signal_connect (ec->buffer, "changed",
                 G_CALLBACK (searchgui_count_soon), NULL);
 
+    /*The handler reads the active editor, whichever editor changed. It needs no
+    disconnecting in editor_destroy(), because an editor is no longer the
+    active one when it is destroyed.*/
+    g_signal_connect (ec->buffer, "notify::cursor-position",
+                G_CALLBACK (statusbar_update_position), NULL);
+    g_signal_connect (ec->view, "notify::overwrite",
+                G_CALLBACK (statusbar_update_position), NULL);
+    g_signal_connect (ec->view, "notify::tab-width",
+                G_CALLBACK (statusbar_update_position), NULL);
+
     return ec;
 }
 
@@ -1002,6 +1012,47 @@ void editor_scroll_to_line (GuEditor* ec, gint line) {
     gtk_text_buffer_place_cursor(ec_buffer, &iter);
     editor_scroll_to_cursor(ec);
     ec->sync_to_last_edit = FALSE;
+}
+
+/*Move the cursor to the place that text names, and scroll to it. text is a line,
+"120", or a number of lines down or up from the line from, "+5" or "-5"; either
+may be followed by a column, "120:8". Lines and columns start at 1 and are those
+of the status bar, where a tab character counts up to the next tab stop; from
+starts at 0. Without digits, a line is the line from and a column is the first.
+
+Returns FALSE if text has another form, which leaves the cursor in place, or if
+the document has no such place, which moves the cursor to the nearest one.*/
+gboolean editor_goto (GuEditor* ec, const gchar* text, gint from) {
+    const gchar* colon = strchr (text, ':');
+    gint last = gtk_text_buffer_get_line_count (ec_buffer) - 1;
+    gint tab = gtk_source_view_get_tab_width (ec->view);
+    gint column = 0, at = 0;
+    gint64 line = from, number;
+    gchar* end;
+    GtkTextIter iter;
+
+    if (!g_regex_match_simple ("^\\s*[+-]?[0-9]*(:[0-9]*)?\\s*$", text, 0, 0))
+        return FALSE;
+
+    /*A number too large for gint64 becomes the largest one; the limits keep the
+    sums below from overflowing.*/
+    number = g_ascii_strtoll (text, &end, 10);
+    if (strpbrk (text, "+-"))
+        line = from + CLAMP (number, -G_MAXINT, G_MAXINT);
+    else if (end != text)
+        line = MAX (number, 1) - 1;
+    if (colon)
+        column = CLAMP (g_ascii_strtoll (colon + 1, NULL, 10), 1, G_MAXINT) - 1;
+
+    gtk_text_buffer_get_iter_at_line (ec_buffer, &iter, CLAMP (line, 0, last));
+    while (at < column && !gtk_text_iter_ends_line (&iter)) {
+        at += gtk_text_iter_get_char (&iter) == '\t' ? tab - at % tab : 1;
+        gtk_text_iter_forward_char (&iter);
+    }
+    gtk_text_buffer_place_cursor (ec_buffer, &iter);
+    editor_scroll_to_cursor (ec);
+    ec->sync_to_last_edit = FALSE;
+    return line >= 0 && line <= last && at >= column;
 }
 
 void editor_undo_change (GuEditor* ec) {

@@ -205,10 +205,13 @@ void snippetsgui_update_snippet (GuSnippets* sc) {
     g_strfreev (configs);
 }
 
+/*Also the handler of the window's delete-event. TRUE keeps GTK from destroying the
+window, which would come up blank the next time.*/
 G_MODULE_EXPORT
-void on_snippetsgui_close_clicked (GtkWidget* widget, void* user) {
+gboolean on_snippetsgui_close_clicked (GtkWidget* widget, void* user) {
     gtk_widget_hide (GTK_WIDGET (gui->snippetsgui->snippetswindow));
     snippets_save (gummi->snippets);
+    return TRUE;
 }
 
 G_MODULE_EXPORT

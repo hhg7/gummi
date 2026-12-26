@@ -75,7 +75,7 @@ const gchar* insens_widgets_str[] = {
     "menu_runmakeindex", "menu_runbibtex", "menu_docstat", "menu_spelling",
     "menu_snippets", "menu_edit", "menu_document", "menu_search",
     "menu_cleanup", "menu_page_layout", "menu_togglecomment",
-    "tool_compile", "tool_docstat"
+    "tool_compile", "tool_docstat", "menu_gotoline"
 };
 
 static gboolean on_disk_check_idle (gpointer user);
@@ -98,6 +98,15 @@ static const struct {
     [COMPILE_NOT_STARTED] = { "compile-not-started", "#c0bfbc", "#000000" }
 };
 
+/*How dark the toolbar's two text buttons turn under the pointer and while
+pressed: factors for the shade() of GTK's CSS, which scales lightness and
+saturation. Chosen by the change in CIE lightness (0 to 100) over the six colors
+of the buttons: 0.75 takes 12 to 22 off, and the 0.92 used before took only 3 to
+7, which was hard to see. The text keeps a contrast of 5 or more under the
+pointer, and of 3.4 or more while pressed.*/
+#define SHADE_HOVER "0.75"
+#define SHADE_PRESSED "0.6"
+
 /*The toolbar's two text buttons, Compile and DocStat: pills like Overleaf's
 Recompile button. A theme draws its buttons with an image, a border and shadows
 on top of the background color, so each of them is turned off.
@@ -112,22 +121,22 @@ static const gchar* pill_button_css =
     "  border: none; border-radius: 9999px; box-shadow: none;"
     "  text-shadow: none; padding: 2px 16px; margin: 4px 6px; }"
     "#tool_compile button { background: #098842; }"
-    "#tool_compile button:hover { background: #077339; }"
-    "#tool_compile button:active { background: #065c2e; }"
+    "#tool_compile button:hover { background: shade(#098842, " SHADE_HOVER "); }"
+    "#tool_compile button:active { background: shade(#098842, " SHADE_PRESSED "); }"
     "#tool_docstat button { background: #1c71d8; }"
-    "#tool_docstat button:hover { background: shade(#1c71d8, 0.92); }"
-    "#tool_docstat button:active { background: shade(#1c71d8, 0.8); }"
+    "#tool_docstat button:hover { background: shade(#1c71d8, " SHADE_HOVER "); }"
+    "#tool_docstat button:active { background: shade(#1c71d8, " SHADE_PRESSED "); }"
     "#tool_docstat button:disabled {"
     "  background: alpha(#1c71d8, 0.5); color: alpha(white, 0.6); }";
 
 /*The Compile button in one state of compile_colors: class, background and text
-color, then class and background for each of :hover and :active. The hover shade
-is slight, so that the color still reads as the indicator's while the pointer
+color, then class and background for each of :hover and :active. Both are shades
+of the state's own color, so that it still tells the state while the pointer
 rests on the button after a click.*/
 static const gchar* compile_state_css =
     "#tool_compile.%s button { background: %s; color: %s; }"
-    "#tool_compile.%s button:hover { background: shade(%s, 0.92); }"
-    "#tool_compile.%s button:active { background: shade(%s, 0.8); }";
+    "#tool_compile.%s button:hover { background: shade(%s, " SHADE_HOVER "); }"
+    "#tool_compile.%s button:active { background: shade(%s, " SHADE_PRESSED "); }";
 
 /*Without a tab. As specific as the first rule of compile_state_css, so it has to
 come after it to win.*/
@@ -169,6 +178,22 @@ GummiGui* gui_init (GtkBuilder* builder) {
         GTK_CHECK_MENU_ITEM (gtk_builder_get_object (builder, "menu_rightpane"));
     g->statusid =
         gtk_statusbar_get_context_id (GTK_STATUSBAR (g->statusbar), "Gummi");
+
+    /*Packed from the right end, so INS comes first. Both are hidden until
+    statusbar_update_position() finds a tab. The widths, in characters, hold
+    "Ln 9999, Col 999" and "OVR", so that the labels to the left stay in place
+    as the cursor moves; a longer text widens its label.*/
+    g->overwritelabel = GTK_LABEL (gtk_label_new (NULL));
+    gtk_label_set_width_chars (g->overwritelabel, 4);
+    gtk_label_set_xalign (g->overwritelabel, 0);
+    gtk_widget_set_margin_start (GTK_WIDGET (g->overwritelabel), 16);
+    gtk_box_pack_end (GTK_BOX (g->statusbar), GTK_WIDGET (g->overwritelabel),
+                      FALSE, FALSE, 0);
+    g->positionlabel = GTK_LABEL (gtk_label_new (NULL));
+    gtk_label_set_width_chars (g->positionlabel, 16);
+    gtk_label_set_xalign (g->positionlabel, 1);
+    gtk_box_pack_end (GTK_BOX (g->statusbar), GTK_WIDGET (g->positionlabel),
+                      FALSE, FALSE, 0);
 
     /*Hidden until the first compile, so that a new window does not claim a
     state it has not reached. The status bar is no-show-all in gummi.glade,
@@ -230,6 +255,7 @@ GummiGui* gui_init (GtkBuilder* builder) {
     g->importgui = importgui_init (builder);
     g->previewgui = previewgui_init (builder);
     g->searchgui = searchgui_init (builder);
+    g->gotogui = gotogui_init (builder);
     g->prefsgui = prefsgui_init (g->mainwindow);
     g->snippetsgui = snippetsgui_init (g->mainwindow);
     g->tabmanagergui = tabmanagergui_init (builder);
@@ -871,12 +897,15 @@ void on_button_template_open_clicked (GtkWidget* widget, void* user) {
         gui_set_hastabs_sensitive (TRUE);
 }
 
+/*Also the handler of the window's delete-event. TRUE keeps GTK from destroying the
+window, which would come up blank the next time.*/
 G_MODULE_EXPORT
-void on_button_template_close_clicked (GtkWidget* widget, void* user) {
+gboolean on_button_template_close_clicked (GtkWidget* widget, void* user) {
     gtk_widget_set_sensitive (GTK_WIDGET (gummi->templ->template_add), TRUE);
     gtk_widget_set_sensitive (GTK_WIDGET (gummi->templ->template_remove), TRUE);
     gtk_widget_set_sensitive (GTK_WIDGET (gummi->templ->template_open), TRUE);
     gtk_widget_hide (GTK_WIDGET (gummi->templ->templatewindow));
+    return TRUE;
 }
 
 G_MODULE_EXPORT
@@ -1288,6 +1317,30 @@ void statusbar_set_message (const gchar *message) {
 gboolean statusbar_del_message (void* user) {
     gtk_statusbar_pop (GTK_STATUSBAR (gui->statusbar), gui->statusid);
     return FALSE;
+}
+
+/*Show the line and column of the active tab's cursor, and whether typing there
+inserts (INS) or overwrites (OVR). Without a tab, show neither.
+
+Both numbers start at 1. The column is the one seen on the screen, as in gedit:
+a tab character counts up to the next tab stop.*/
+void statusbar_update_position (void) {
+    GuEditor* ec = gummi_get_active_editor ();
+    GtkTextIter cursor;
+    gchar* text;
+
+    gtk_widget_set_visible (GTK_WIDGET (gui->positionlabel), ec != NULL);
+    gtk_widget_set_visible (GTK_WIDGET (gui->overwritelabel), ec != NULL);
+    if (ec == NULL) return;
+
+    editor_get_current_iter (ec, &cursor);
+    text = g_strdup_printf (_("Ln %d, Col %d"),
+            gtk_text_iter_get_line (&cursor) + 1,
+            (gint) gtk_source_view_get_visual_column (ec->view, &cursor) + 1);
+    gtk_label_set_text (gui->positionlabel, text);
+    g_free (text);
+    gtk_label_set_text (gui->overwritelabel,
+            gtk_text_view_get_overwrite (ec_view) ? _("OVR") : _("INS"));
 }
 
 /*Give the Compile button the color of state; COMPILE_UNKNOWN restores its own.*/

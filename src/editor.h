@@ -124,6 +124,7 @@ void editor_start_replace_all (GuEditor* ec, const gchar* term,
 void editor_get_current_iter (GuEditor* ec, GtkTextIter* current);
 void editor_scroll_to_cursor (GuEditor* ec);
 void editor_scroll_to_line (GuEditor* ec, gint line);
+gboolean editor_goto (GuEditor* ec, const gchar* text, gint from);
 void editor_undo_change (GuEditor* ec);
 void editor_redo_change (GuEditor* ec);
 void editor_set_font (GuEditor* ec, const gchar* font_css);

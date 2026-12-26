@@ -592,8 +592,10 @@ void toggle_autoexport (GtkWidget* widget, void* user) {
     config_set_boolean ("File", "autoexport", newval);
 }
 
+/*Also the handler of the window's delete-event. TRUE keeps GTK from destroying the
+window, which would come up blank the next time.*/
 G_MODULE_EXPORT
-void on_prefs_close_clicked (GtkWidget* widget, void* user) {
+gboolean on_prefs_close_clicked (GtkWidget* widget, void* user) {
     GtkTextIter start, end;
     gchar* text = NULL;
 
@@ -609,6 +611,7 @@ void on_prefs_close_clicked (GtkWidget* widget, void* user) {
 
     gtk_widget_hide (GTK_WIDGET (gui->prefsgui->prefwindow));
     config_save ();
+    return TRUE;
 }
 
 G_MODULE_EXPORT

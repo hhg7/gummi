@@ -65,7 +65,7 @@ void on_accelerator_entry_focus_in_event (GtkWidget* widget, void* user);
 void on_accelerator_entry_focus_out_event (GtkWidget* widget, void* user);
 gboolean on_accelerator_entry_key_press_event (GtkWidget* widget,
         GdkEventKey* event, void* user);
-void on_snippetsgui_close_clicked (GtkWidget* widget, void* user);
+gboolean on_snippetsgui_close_clicked (GtkWidget* widget, void* user);
 void on_snippetsgui_reset_clicked (GtkWidget* widget, void* user);
 void on_snippetsgui_selected_text_clicked (GtkWidget* widget, void* user);
 void on_snippetsgui_filename_clicked (GtkWidget* widget, void* user);

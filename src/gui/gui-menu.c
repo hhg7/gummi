@@ -219,6 +219,9 @@ gboolean on_menu_quit_activate (void) {
 
     gtk_main_quit ();
 
+    /*GTK takes the window apart after this returns, and a signal handler may
+    then read the active editor.*/
+    tabmanager_set_active_tab (-1);
     for(i = 0; i < length; i++)
         editor_destroy (GU_TAB_CONTEXT (g_list_nth_data
                     (gummi->tabmanager->tabs, i))->editor);
@@ -368,6 +371,11 @@ void on_menu_findnext_activate (GtkWidget *widget, void *user) {
 G_MODULE_EXPORT
 void on_menu_findprev_activate (GtkWidget *widget, void *user) {
     editor_jumpto_search_result (g_active_editor, -1);
+}
+
+G_MODULE_EXPORT
+void on_menu_gotoline_activate (GtkWidget *widget, void *user) {
+    gotogui_main (gui->gotogui);
 }
 
 /*******************************************************************************

@@ -149,11 +149,15 @@ gchar* tabmanagergui_get_labeltext (GuTabPage* tp) {
 
 gint tabmanagergui_replace_page (GuTabContext* tc, GuEditor* newec) {
 
+    GuEditor* old = g_active_editor;
+
+    /*Before old is freed, since a signal handler may read the active editor.*/
     gummi->tabmanager->active_tab->editor = newec;
+    g_active_editor = newec;
 
     gtk_container_remove (GTK_CONTAINER (tc->page->scrollw),
-                          GTK_WIDGET (g_active_editor->view));
-    editor_destroy (g_active_editor);
+                          GTK_WIDGET (old->view));
+    editor_destroy (old);
     gtk_container_add (GTK_CONTAINER (tc->page->scrollw),
                        GTK_WIDGET (newec->view));
     gtk_widget_show (GTK_WIDGET(newec->view));

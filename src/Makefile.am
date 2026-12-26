@@ -20,6 +20,7 @@ gummi_SOURCES = biblio.c  biblio.h \
 		compile/latexmk.c compile/latexmk.h \
 		compile/rubber.c compile/rubber.h \
 		gui/gui-docstat.c \
+		gui/gui-goto.c gui/gui-goto.h \
 		gui/gui-menu.c gui/gui-menu.h \
 		gui/gui-tabmanager.c gui/gui-tabmanager.h \
 		gui/gui-import.c gui/gui-import.h \

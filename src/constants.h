@@ -36,7 +36,8 @@
 #define C_PACKAGE "gummi"
 #define C_PACKAGE_NAME "Gummi"
 #define C_PACKAGE_VERSION "0.8.3"
-#define C_PACKAGE_COMMENTS "Simple LaTeX Editor for GTK+"
+#define C_PACKAGE_COMMENTS "Simple LaTeX Editor for GTK+\n\n"\
+                           "David E. Condon's modification of Gummi"
 #define C_PACKAGE_COPYRIGHT "Copyright \xc2\xa9 2009\n\n"\
                             "Alexander van der Meij\n"\
                             "Wei-Ning Huang\n"\
