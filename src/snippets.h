@@ -92,6 +92,9 @@ void snippets_clean_up (GuSnippets* sc);
 gchar* snippets_get_value (GuSnippets* sc, const gchar* term);
 void snippets_set_accelerator (GuSnippets* sc, gchar* config);
 void snippets_activate (GuSnippets* sc, GuEditor* ec, gchar* key);
+/*Replace the selection with snippet, text with placeholders such as $1, and
+make Tab go from one to the next.*/
+void snippets_insert (GuSnippets* sc, GuEditor* ec, gchar* snippet);
 void snippets_deactivate (GuSnippets* sc, GuEditor* ec);
 gboolean snippets_key_press_cb (GuSnippets* sc, GuEditor* ec, GdkEventKey* ev);
 gboolean snippets_key_release_cb (GuSnippets* sc, GuEditor* ec, GdkEventKey* ev);

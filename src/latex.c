@@ -537,6 +537,7 @@ gboolean latex_update_pdffile (GuLatex* lc, const GuCompileJob* job,
     g_free (lc->compilelog);
     lc->compilelog = log;
     lc->bib_flawed = bib_flawed;
+    ++lc->runs;
     memcpy (lc->errorlines, lines, sizeof (lc->errorlines));
     g_mutex_unlock (&lc->result_mutex);
     g_free (lines);

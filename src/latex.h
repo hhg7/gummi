@@ -46,6 +46,9 @@ struct _GuLatex {
     /*Whether bibtex reported an error in the last run but made a list of
     references all the same. Guarded by result_mutex.*/
     gboolean bib_flawed;
+    /*Runs of the typesetter that ended so far. The compile thread changes it
+    holding both compile_mutex and result_mutex, so either will do to read it.*/
+    guint runs;
     gboolean modified_since_compile;
 
     int tex_version;

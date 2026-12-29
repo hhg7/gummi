@@ -1241,6 +1241,19 @@ Requires that the document is compiled with the SyncTeX typesetting option.</pro
                         <accelerator key="i" signal="activate" modifiers="GDK_CONTROL_MASK"/>
                       </object>
                     </child>
+                    <child>
+                      <object class="GtkMenuItem" id="menu_showpreview">
+                        <property name="visible">True</property>
+                        <property name="can-focus">False</property>
+                        <property name="tooltip-text" translatable="yes">Scroll the preview to the text at the cursor and highlight it. Ctrl+click in the text does the same.
+
+Requires that the document is compiled with the SyncTeX typesetting option.</property>
+                        <property name="label" translatable="yes">_Show in Preview</property>
+                        <property name="use-underline">True</property>
+                        <signal name="activate" handler="on_menu_showpreview_activate" swapped="no"/>
+                        <accelerator key="F7" signal="activate"/>
+                      </object>
+                    </child>
                   </object>
                 </child>
               </object>

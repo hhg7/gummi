@@ -1,6 +1,6 @@
 /**
  * @file    completion.c
- * @brief   complete labels in \ref{} and bibliography keys in \cite{}
+ * @brief   complete commands, labels in \ref{} and bibliography keys in \cite{}
  *
  * Copyright (C) 2009 Gummi Developers
  * All Rights reserved.
@@ -29,23 +29,28 @@
 
 #include "completion.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include <glib/gstdio.h>
 #include <gtksourceview/gtksource.h>
 
+#include "commands.h"
 #include "environment.h"
+#include "snippets.h"
 #include "utils.h"
 
 #define N_(T) T // marks T for translation; _() translates it when shown
 
-/*Completion of labels and bibliography keys, on GtkSourceView's own popup.
+/*Completion of commands, labels and bibliography keys, on GtkSourceView's own
+popup.
 
-The popup asks the provider below for proposals at every character typed inside
-the braces of a reference or citation command. The provider then reads the
-labels and keys afresh from the text of the open tabs and from the files it
-names with \input or \bibliography, so that one can be used before the document
-is saved or compiled.*/
+The popup asks the providers below for proposals at every character typed: the
+command provider in the name of a command, the label provider inside the braces
+of a reference or citation command. They then read the packages, macros, labels
+and keys afresh from the text of the open tabs and from the files it names with
+\input or \bibliography, so that one can be used before the document is saved or
+compiled.*/
 
 /*Commands whose argument is one label, in which a comma is a character like
 any other. A starred form is recognized too, here and in the lists below.*/
@@ -105,6 +110,15 @@ static const gchar* const url_commands[] = {
 /*Longest caption or title shown beside a label, in characters. A judgment:
 enough to recognize a caption by, without a popup wider than the editor.*/
 #define LABEL_TEXT_MAX 60
+
+/*Longest command shown with its arguments, in characters. The usual ones fit:
+\includegraphics[keyvals]{imagefile} has 36. A longer one is cut in the popup
+only.*/
+#define COMMAND_TEXT_MAX 40
+
+/*Characters typed before commands that merely contain them are offered. One
+letter is in most commands.*/
+#define CONTAINS_MIN 2
 
 typedef struct {
     const gchar* name;
@@ -170,8 +184,20 @@ typedef struct {
     const gchar* row;
 } GuEnvironment;
 
+/*A command or environment that the document defines.*/
+typedef struct {
+    gchar* text; // as in GuCommand
+    gchar* source; // the file or package that defines it, NULL = the document
+} GuMacro;
+
 /*The state of reading one document: its own text and what it inputs.*/
 typedef struct {
+    GPtrArray* packages; // GuPackage, in the order they are loaded
+    GPtrArray* macros; // GuMacro, in document order
+    gchar* source; // of the macros being read, see GuMacro
+    /*The commands and environments that occur, by the name that name_length()
+    describes.*/
+    GHashTable* used;
     GPtrArray* labels; // GuLabel, in document order
     GHashTable* names; // names in labels, which owns them
     GPtrArray* entries; // GuLabel, the bibliography, in its own order
@@ -189,6 +215,12 @@ typedef struct {
 
 static void scan_text (GuScan* scan, const gchar* text);
 
+/*Whether c can be in the name of an environment, for completion. LaTeX allows
+almost any character.*/
+static gboolean is_environment_char (gchar c) {
+    return g_ascii_isalnum (c) || c == '*' || c == '-';
+}
+
 static void label_free (gpointer data) {
     GuLabel* label = data;
 
@@ -203,6 +235,14 @@ static void environment_free (gpointer data) {
     g_free (env->name);
     g_free (env->text);
     g_free (env);
+}
+
+static void macro_free (gpointer data) {
+    GuMacro* macro = data;
+
+    g_free (macro->text);
+    g_free (macro->source);
+    g_free (macro);
 }
 
 /*Return a copy of label for another scan, which knows nothing of its env.*/
@@ -915,6 +955,148 @@ static gboolean names_eq (const gchar* p) {
     return g_str_has_prefix (p, "\\eq") && !g_ascii_isalpha (p[3]);
 }
 
+/*Add the arguments that an xparse specification such as "s o m" describes.*/
+static void append_xparse (GString* text, const gchar* spec) {
+    guint count = 0;
+
+    for (const gchar* p = spec; *p; ++p) {
+        if (*p == '{') { // the default of an optional argument
+            const gchar* end = find_close (p + 1, '}');
+            if (!end) return;
+            p = end;
+        } else if (*p == 'm') {
+            g_string_append_printf (text, "{arg%u}", ++count);
+        } else if (*p == 'o' || *p == 'O') {
+            g_string_append_printf (text, "[arg%u]", ++count);
+        }
+    }
+}
+
+/*Add the arguments that [count][default] at p describes, as \newcommand has
+them. The first is optional if there is a default.*/
+static void append_counted (GString* text, const gchar* p) {
+    gchar* number = read_argument (&p, '[', ']');
+    gchar* value = number ? read_argument (&p, '[', ']') : NULL;
+    gint count = number ? CLAMP (atoi (number), 0, 9) : 0; // TeX allows 9
+
+    for (gint i = 1; i <= count; ++i)
+        g_string_append_printf (text, i == 1 && value ? "[arg%d]" : "{arg%d}",
+                                i);
+    g_free (number);
+    g_free (value);
+}
+
+/*Note the command or environment that the command name, whose arguments start
+at p, defines, if it is one that defines any.*/
+static void scan_definition (GuScan* scan, const gchar* name, const gchar* p) {
+    gboolean environment = STR_EQU (name, "newenvironment")
+        || STR_EQU (name, "renewenvironment") || STR_EQU (name, "newtheorem")
+        || STR_EQU (name, "NewDocumentEnvironment");
+    gboolean xparse = g_str_has_suffix (name, "DocumentCommand")
+        || STR_EQU (name, "NewDocumentEnvironment");
+    gboolean def = STR_EQU (name, "def") || STR_EQU (name, "gdef")
+        || STR_EQU (name, "edef") || STR_EQU (name, "xdef");
+    gboolean plain = STR_EQU (name, "let")
+        || STR_EQU (name, "DeclareMathOperator");
+    gchar* defined = NULL;
+    const gchar* letter = NULL;
+    GString* text = NULL;
+    GuMacro* macro = NULL;
+
+    if (!environment && !xparse && !def && !plain
+            && !STR_EQU (name, "newcommand") && !STR_EQU (name, "renewcommand")
+            && !STR_EQU (name, "providecommand")
+            && !STR_EQU (name, "DeclareRobustCommand")) return;
+
+    defined = read_argument (&p, '{', '}');
+    if (!defined && !environment) {
+        const gchar* start = p = skip_space (p);
+        if (*p == '\\') ++p;
+        while (g_ascii_isalpha (*p) || *p == '@') ++p;
+        defined = g_strndup (start, p - start);
+    }
+    if (!defined) return;
+    g_strstrip (defined);
+
+    letter = defined;
+    if (!environment && *letter++ != '\\') goto cleanup;
+    /*This leaves out names with @, which a document cannot use.*/
+    if (*letter == '\0') goto cleanup;
+    for (const gchar* l = letter; *l; ++l)
+        if (!g_ascii_isalpha (*l) && !(environment && is_environment_char (*l)))
+            goto cleanup;
+
+    text = g_string_new (NULL);
+    if (environment) g_string_printf (text, "\\begin{%s}", defined);
+    else g_string_assign (text, defined);
+    if (def) {
+        /*Only undelimited parameters are arguments in braces.*/
+        for (gint i = 1; p[0] == '#' && p[1] == '0' + i; ++i, p += 2)
+            g_string_append_printf (text, "{arg%d}", i);
+    } else if (xparse) {
+        gchar* spec = read_argument (&p, '{', '}');
+        if (spec) append_xparse (text, spec);
+        g_free (spec);
+    } else if (!plain) { // a \newtheorem may have a counter there: no number
+        append_counted (text, p);
+    }
+    macro = g_new0 (GuMacro, 1);
+    macro->text = g_string_free (text, FALSE);
+    macro->source = g_strdup (scan->source);
+    g_ptr_array_add (scan->macros, macro);
+
+cleanup:
+    g_free (defined);
+}
+
+/*Read text, that of the file at path, which source names in the popup.*/
+static void scan_file (GuScan* scan, const gchar* path, const gchar* text,
+        const gchar* source) {
+    gchar* outer = scan->source;
+
+    g_hash_table_add (scan->files, g_strdup (path));
+    scan->source = g_strdup (source);
+    ++scan->depth;
+    scan_text (scan, text);
+    for (guint i = 0; i < scan->envs->len; ++i) {
+        GuEnvironment* env = g_ptr_array_index (scan->envs, i);
+        if (env->depth == scan->depth) env->row = NULL; // text goes
+    }
+    --scan->depth;
+    g_free (scan->source);
+    scan->source = outer;
+}
+
+/*Note the packages that names lists, each called prefix and its name in
+commands.txt. One that is not there, but is a file beside the document, is read
+for its macros; extension is that of the file.*/
+static void scan_packages (GuScan* scan, const gchar* names,
+        const gchar* options, const gchar* prefix, const gchar* extension) {
+    gchar** list = g_strsplit (names, ",", -1);
+
+    for (gchar** name = list; *name; ++name) {
+        GuPackage* package = NULL;
+        gchar *file, *path, *text = NULL;
+
+        g_strstrip (*name);
+        if (**name == '\0') continue;
+        package = g_new0 (GuPackage, 1);
+        package->name = g_strconcat (prefix, *name, NULL);
+        package->options = g_strdup (options);
+        g_ptr_array_add (scan->packages, package);
+        if (!scan->dir || commands_has_package (package->name)) continue;
+        file = g_strconcat (*name, extension, NULL);
+        path = g_canonicalize_filename (file, scan->dir);
+        if (!g_hash_table_contains (scan->files, path))
+            text = read_source (path);
+        if (text) scan_file (scan, path, text, *name);
+        g_free (text);
+        g_free (path);
+        g_free (file);
+    }
+    g_strfreev (list);
+}
+
 /*Read the file that \input{name} names. TeX tries name.tex before name, and
 looks in the directory of the main document, also from a file in another.*/
 static void scan_input (GuScan* scan, gchar* name) {
@@ -929,14 +1111,9 @@ static void scan_input (GuScan* scan, gchar* name) {
 
         g_free (file);
         if (text) {
-            g_hash_table_add (scan->files, g_strdup (path));
-            ++scan->depth;
-            scan_text (scan, text);
-            for (guint j = 0; j < scan->envs->len; ++j) {
-                GuEnvironment* env = g_ptr_array_index (scan->envs, j);
-                if (env->depth == scan->depth) env->row = NULL; // text goes
-            }
-            --scan->depth;
+            gchar* source = g_path_get_basename (path);
+            scan_file (scan, path, text, source);
+            g_free (source);
         }
         g_free (path);
         g_free (text);
@@ -952,6 +1129,7 @@ static const gchar* scan_command (GuScan* scan, const gchar* name,
     const gchar* kind = NULL;
     gchar* argument = NULL;
 
+    scan_definition (scan, name, p);
     if (STR_EQU (name, "begin") || STR_EQU (name, "end")) {
         gboolean begin = STR_EQU (name, "begin");
         GuEnvironment* env = NULL;
@@ -963,6 +1141,7 @@ static const gchar* scan_command (GuScan* scan, const gchar* name,
             g_free (argument);
             return p;
         }
+        g_hash_table_add (scan->used, g_strconcat ("begin{", argument, NULL));
         scan_open_environment (scan, argument);
         env = g_ptr_array_index (scan->envs, scan->envs->len - 1);
         if (STR_EQU (env->name, "lstlisting")) {
@@ -1045,11 +1224,27 @@ static const gchar* scan_command (GuScan* scan, const gchar* name,
             scan_listing_options (scan, argument);
             scan_close_environment (scan, "lstlisting");
         }
-    } else if (STR_EQU (name, "documentclass")) {
-        skip_option (&p);
+    } else if (STR_EQU (name, "usepackage")
+            || STR_EQU (name, "RequirePackage")
+            || STR_EQU (name, "usetikzlibrary")) {
+        gchar* options = read_argument (&p, '[', ']');
+        gboolean tikz = STR_EQU (name, "usetikzlibrary");
+
+        if ((argument = read_argument (&p, '{', '}')))
+            scan_packages (scan, argument, options,
+                           tikz ? "tikzlibrary" : "", ".sty");
+        g_free (options);
+    } else if (STR_EQU (name, "documentclass")
+            || STR_EQU (name, "LoadClass")) {
+        gchar* options = read_argument (&p, '[', ']');
+
         argument = read_argument (&p, '{', '}');
+        if (argument)
+            scan_packages (scan, argument, options, "class-", ".cls");
+        g_free (options);
         /*The subfiles class marks a part of another document.*/
-        if (scan->depth == 0 && !STR_EQU (argument, "subfiles"))
+        if (scan->depth == 0 && STR_EQU (name, "documentclass")
+                && !STR_EQU (argument, "subfiles"))
             scan->complete = TRUE;
     } else if (STR_EQU (name, "endinput")) {
         p += strlen (p);
@@ -1080,7 +1275,7 @@ static void scan_text (GuScan* scan, const gchar* text) {
         name = g_strndup (start, p - start);
         if (*p == '*') ++p;
         p = scan_command (scan, name, p);
-        g_free (name);
+        g_hash_table_add (scan->used, name);
     }
 }
 
@@ -1090,6 +1285,9 @@ static GuScan* scan_editor (GuEditor* ec) {
     gchar* path = editor_path (ec);
     gchar* text = editor_grab_buffer (ec);
 
+    scan->packages = g_ptr_array_new_with_free_func (commands_package_free);
+    scan->macros = g_ptr_array_new_with_free_func (macro_free);
+    scan->used = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
     scan->labels = g_ptr_array_new_with_free_func (label_free);
     scan->names = g_hash_table_new (g_str_hash, g_str_equal);
     scan->entries = g_ptr_array_new_with_free_func (label_free);
@@ -1109,6 +1307,9 @@ static void scan_free (GuScan* scan) {
     g_hash_table_destroy (scan->names);
     g_hash_table_destroy (scan->keys);
     g_hash_table_destroy (scan->files);
+    g_ptr_array_free (scan->packages, TRUE);
+    g_ptr_array_free (scan->macros, TRUE);
+    g_hash_table_destroy (scan->used);
     g_ptr_array_free (scan->labels, TRUE);
     g_ptr_array_free (scan->entries, TRUE);
     g_ptr_array_free (scan->envs, TRUE);
@@ -1117,7 +1318,22 @@ static void scan_free (GuScan* scan) {
     g_free (scan);
 }
 
-/*Read the labels and bibliography that the document in ec can refer to.
+/*Move the packages and macros of more, the document in the tab of ec, to
+scan.*/
+static void take_commands (GuScan* scan, GuScan* more, GuEditor* ec) {
+    g_ptr_array_extend_and_steal (scan->packages, more->packages);
+    more->packages = g_ptr_array_new ();
+    for (guint i = 0; i < more->macros->len; ++i) {
+        GuMacro* macro = g_ptr_array_index (more->macros, i);
+        if (!macro->source && ec->filename)
+            macro->source = g_path_get_basename (ec->filename);
+    }
+    g_ptr_array_extend_and_steal (scan->macros, more->macros);
+    more->macros = g_ptr_array_new ();
+}
+
+/*Read the labels and bibliography that the document in ec can refer to, and
+the packages and macros that it can use.
 
 A document with a \documentclass has its own and those of its inputs. A
 part of a document, such as a chapter, also has those of the other tabs that
@@ -1137,6 +1353,7 @@ static GuScan* scan_document (GuEditor* ec) {
                 || (path && g_hash_table_contains (more->files, path))) {
             add_copies (scan->labels, scan->names, more->labels);
             add_copies (scan->entries, scan->keys, more->entries);
+            take_commands (scan, more, other);
             scan->defines_eq = scan->defines_eq || more->defines_eq;
         }
         scan_free (more);
@@ -1430,37 +1647,47 @@ static gboolean defines_eq (const GtkTextIter* iter) {
     return defines;
 }
 
-/*Replace the label at cursor with the chosen one, and \eq with \eqref.
+/*Replace what is between start and end, with cursor in it, by text. cursor is
+the position of the insertion mark, which ends up after text.
 
 The new text goes in at the cursor, as typing would, before the old is deleted.
 Deleting first would collapse the marks of a snippet's placeholder around the
-label, and the new text would land outside them.*/
+old text, and the new would land outside them.*/
+static void replace_around (GtkTextIter* cursor, const GtkTextIter* start,
+        const GtkTextIter* end, const gchar* text) {
+    GtkTextBuffer* buffer = gtk_text_iter_get_buffer (cursor);
+    gint from = gtk_text_iter_get_offset (start);
+    gint at = gtk_text_iter_get_offset (cursor);
+    gint to = gtk_text_iter_get_offset (end);
+    gint length = g_utf8_strlen (text, -1);
+    GtkTextIter left, right;
+
+    gtk_text_buffer_insert (buffer, cursor, text, -1);
+    gtk_text_buffer_get_iter_at_offset (buffer, &left, at + length);
+    gtk_text_buffer_get_iter_at_offset (buffer, &right, to + length);
+    gtk_text_buffer_delete (buffer, &left, &right);
+    gtk_text_buffer_get_iter_at_offset (buffer, &left, from);
+    gtk_text_buffer_get_iter_at_offset (buffer, &right, at);
+    gtk_text_buffer_delete (buffer, &left, &right);
+}
+
+/*Replace the label at cursor with the chosen one, and \eq with \eqref.*/
 static gboolean provider_activate (GtkSourceCompletionProvider* provider,
         GtkSourceCompletionProposal* proposal, GtkTextIter* cursor) {
     GtkTextBuffer* buffer = gtk_text_iter_get_buffer (cursor);
-    GtkTextIter start, end;
+    GtkTextIter start;
     GuReference ref;
-    gint command, from, at, to, length;
+    gint command = 0;
     gboolean expand = FALSE;
     gchar* name = NULL;
 
     if (!find_reference (cursor, &ref)) return TRUE;
     expand = ref.shorthand && !defines_eq (cursor);
     name = gtk_source_completion_proposal_get_text (proposal);
-    length = g_utf8_strlen (name, -1);
     command = gtk_text_iter_get_offset (&ref.command);
-    from = gtk_text_iter_get_offset (&ref.start);
-    at = gtk_text_iter_get_offset (cursor);
-    to = gtk_text_iter_get_offset (&ref.end);
 
     gtk_text_buffer_begin_user_action (buffer);
-    gtk_text_buffer_insert (buffer, cursor, name, -1);
-    gtk_text_buffer_get_iter_at_offset (buffer, &start, at + length);
-    gtk_text_buffer_get_iter_at_offset (buffer, &end, to + length);
-    gtk_text_buffer_delete (buffer, &start, &end);
-    gtk_text_buffer_get_iter_at_offset (buffer, &start, from);
-    gtk_text_buffer_get_iter_at_offset (buffer, &end, at);
-    gtk_text_buffer_delete (buffer, &start, &end);
+    replace_around (cursor, &ref.start, &ref.end, name);
     if (expand) {
         gtk_text_buffer_get_iter_at_offset (buffer, &start, command);
         gtk_text_buffer_insert (buffer, &start, "ref", -1);
@@ -1489,19 +1716,490 @@ static void gu_label_provider_class_init (GuLabelProviderClass* klass) {
 static void gu_label_provider_init (GuLabelProvider* provider) {
 }
 
-void completion_attach (GtkSourceView* view) {
-    GtkSourceCompletion* completion = gtk_source_view_get_completion (view);
-    GuLabelProvider* provider = g_object_new (GU_TYPE_LABEL_PROVIDER, NULL);
+/*The name of a command, or of an environment in the braces of \begin, that the
+cursor is in.*/
+typedef struct {
+    gboolean environment;
+    GtkTextIter start; // after the backslash
+    /*The end of the name if what follows shows that it was there before, such
+    as the arguments of the command, and the cursor itself if not: letters
+    after it are then text that the command is typed in front of.*/
+    GtkTextIter end;
+    gboolean ended; // the former
+} GuName;
+
+/*Find the name that cursor is in, on the same line. An environment's starts at
+"begin{", so that it compares with a GuCommand's text. name may be NULL.*/
+static gboolean find_name (const GtkTextIter* cursor, GuName* name) {
+    static const gchar begin[] = "\\begin{";
+    GtkTextIter from = *cursor;
+    gchar *line, *start, *p;
+    gboolean environment = FALSE;
+    gboolean found = FALSE;
+
+    gtk_text_iter_set_line_offset (&from, 0);
+    line = gtk_text_iter_get_slice (&from, cursor);
+    start = line + strlen (line);
+    while (start > line && is_environment_char (start[-1])) --start;
+    if (start - line >= (gssize) strlen (begin)
+            && g_str_has_prefix (start - strlen (begin), begin)) {
+        environment = TRUE;
+        start -= strlen (begin) - 1;
+    } else {
+        start = line + strlen (line);
+        while (start > line && g_ascii_isalpha (start[-1])) --start;
+    }
+    for (p = start; p > line && p[-1] == '\\'; --p);
+    /*An even number of backslashes is line breaks followed by plain text.*/
+    found = (start - p) % 2 == 1;
+
+    if (found && name) {
+        gunichar c = 0;
+
+        name->environment = environment;
+        name->start = name->end = *cursor;
+        gtk_text_iter_backward_chars (&name->start, strlen (start)); // ASCII
+        while ((c = gtk_text_iter_get_char (&name->end)) && c < 0x80
+                && (g_ascii_isalpha (c)
+                    || (environment && is_environment_char (c))))
+            gtk_text_iter_forward_char (&name->end);
+        name->ended = environment ? c == '}'
+                                  : c == '{' || c == '[' || c == '*';
+        if (!name->ended) name->end = *cursor;
+    }
+    g_free (line);
+    return found;
+}
+
+/*Return the length of the name in a GuCommand's text, which starts after the
+backslash: "section" in "\section*{title}", "begin{align*" in
+"\begin{align*}".*/
+static gsize name_length (const gchar* text) {
+    gsize length = 0;
+
+    if (g_str_has_prefix (text, "\\begin{")) return strcspn (text + 1, "}");
+    while (g_ascii_isalpha (text[1 + length])) ++length;
+    return length;
+}
+
+/*How well a name fits what has been typed, best first.*/
+typedef enum {
+    GU_MATCH_WHOLE,
+    GU_MATCH_START,
+    GU_MATCH_START_ANY_CASE,
+    GU_MATCH_INSIDE, // in any case
+    GU_MATCH_NONE
+} GuMatch;
+
+static GuMatch match_name (const gchar* name, gsize length,
+        const gchar* typed, gsize typed_length) {
+    if (typed_length > length) return GU_MATCH_NONE;
+    if (strncmp (name, typed, typed_length) == 0)
+        return typed_length == length ? GU_MATCH_WHOLE : GU_MATCH_START;
+    if (g_ascii_strncasecmp (name, typed, typed_length) == 0)
+        return GU_MATCH_START_ANY_CASE;
+    if (typed_length < CONTAINS_MIN) return GU_MATCH_NONE;
+    for (gsize i = 1; i + typed_length <= length; ++i)
+        if (g_ascii_strncasecmp (name + i, typed, typed_length) == 0)
+            return GU_MATCH_INSIDE;
+    return GU_MATCH_NONE;
+}
+
+/*A command in the popup.*/
+typedef struct {
+    const gchar* text; // as in GuCommand
+    const gchar* source; // the package or file that defines it
+    gsize length; // of its name
+    GuMatch match;
+    gboolean used; // the document has it already
+    enum {
+        GU_GROUP_DOCUMENT, // defined by the document
+        GU_GROUP_COMMAND,
+        GU_GROUP_ENVIRONMENT, // after commands: \be is seldom one of these
+        GU_GROUP_UNUSUAL
+    } group;
+} GuRow;
+
+static gint compare_rows (gconstpointer a, gconstpointer b) {
+    const GuRow* x = a;
+    const GuRow* y = b;
+    gsize lx = strlen (x->text), ly = strlen (y->text);
+    gint order = 0;
+
+    if (x->match != y->match) return x->match < y->match ? -1 : 1;
+    if (x->used != y->used) return x->used ? -1 : 1;
+    if (x->group != y->group) return x->group < y->group ? -1 : 1;
+    order = g_ascii_strncasecmp (x->text + 1, y->text + 1,
+                                 MIN (x->length, y->length));
+    if (order) return order;
+    if (x->length != y->length) return x->length < y->length ? -1 : 1;
+    order = strncmp (x->text + 1, y->text + 1, x->length); // \delta, \Delta
+    if (order) return -order; // lowercase first
+    if (lx != ly) return lx < ly ? -1 : 1; // fewer arguments first
+    return strcmp (x->text, y->text);
+}
+
+/*Return text without what its arguments are called: "\caption[]{}".*/
+static gchar* command_shape (const gchar* text, gsize length) {
+    GString* shape = g_string_new_len (text, 1 + length);
+    gboolean inside = FALSE;
+
+    for (const gchar* p = text + 1 + length; *p; ++p) {
+        if (strchr ("}])>", *p)) inside = FALSE;
+        if (!inside) g_string_append_c (shape, *p);
+        if (strchr ("{[(<", *p)) inside = TRUE;
+    }
+    return g_string_free (shape, FALSE);
+}
+
+/*Add text to rows if its name fits typed, unless shapes, the commands added so
+far, has it already. A command is listed once, for the first source given. used
+is that of the document's GuScan.*/
+static void add_row (GArray* rows, GHashTable* shapes, GHashTable* used,
+        const gchar* typed, const gchar* text, const gchar* source,
+        gint group) {
+    GuRow row = { text, source, name_length (text), 0, FALSE, group };
+    gchar* name = NULL;
+
+    row.match = match_name (text + 1, row.length, typed, strlen (typed));
+    /*An environment is also found by its own name, without the \begin.*/
+    if (g_str_has_prefix (text, "\\begin{"))
+        row.match = MIN (row.match, match_name (text + 7, row.length - 6, typed,
+                                                strlen (typed)));
+    if (row.match == GU_MATCH_NONE
+            || !g_hash_table_add (shapes, command_shape (text, row.length)))
+        return;
+    name = g_strndup (text + 1, row.length);
+    row.used = g_hash_table_contains (used, name);
+    g_free (name);
+    g_array_append_val (rows, row);
+}
+
+/*Return the command as the popup shows it, cut to COMMAND_TEXT_MAX.*/
+static gchar* row_text (const GuRow* row) {
+    gchar *cut, *text;
+
+    if (g_utf8_strlen (row->text, -1) <= COMMAND_TEXT_MAX)
+        return g_strdup (row->text);
+    cut = g_utf8_substring (row->text, 0, COMMAND_TEXT_MAX - 1);
+    text = g_strconcat (cut, "\xe2\x80\xa6", NULL); // an ellipsis
+    g_free (cut);
+    return text;
+}
+
+/*Return the proposals for rows: the command at the left, and at the right the
+package it comes from. GtkSourceView 4 has one column for both, so spaces of a
+monospaced font align them. The two at the end keep the scroll bar, which GTK
+draws over the list, off the package.*/
+static GList* row_proposals (const GArray* rows) {
+    GList* proposals = NULL;
+    glong width = 0;
+
+    for (guint i = 0; i < rows->len; ++i) {
+        const GuRow* row = &g_array_index (rows, GuRow, i);
+        gchar* text = row_text (row);
+        width = MAX (width, g_utf8_strlen (text, -1)
+                            + g_utf8_strlen (row->source, -1));
+        g_free (text);
+    }
+    for (guint i = rows->len; i > 0; --i) {
+        const GuRow* row = &g_array_index (rows, GuRow, i - 1);
+        GtkSourceCompletionItem* item = gtk_source_completion_item_new ();
+        gchar* text = row_text (row);
+        gint gap = 2 + width - g_utf8_strlen (text, -1)
+                   - g_utf8_strlen (row->source, -1);
+        /*Of the name in text, which is all of it if the name itself is cut.*/
+        gsize length = 1 + row->length < COMMAND_TEXT_MAX ? 1 + row->length
+                                                          : strlen (text);
+        gchar* name = g_strndup (text, length);
+        gchar* space = g_strnfill (gap, ' ');
+        gchar* markup = g_markup_printf_escaped (
+                "<tt>%s<span alpha=\"65%%\">%s%s%s  </span></tt>",
+                name, text + length, space, row->source);
+
+        gtk_source_completion_item_set_markup (item, markup);
+        gtk_source_completion_item_set_text (item, row->text);
+        proposals = g_list_prepend (proposals, item);
+        g_free (markup);
+        g_free (space);
+        g_free (name);
+        g_free (text);
+    }
+    return proposals;
+}
+
+#define GU_TYPE_COMMAND_PROVIDER (gu_command_provider_get_type ())
+G_DECLARE_FINAL_TYPE (GuCommandProvider, gu_command_provider, GU,
+                      COMMAND_PROVIDER, GObject)
+
+struct _GuCommandProvider {
+    GObject parent;
+    gboolean typed; // the first proposal is what has been typed, in full
+    gboolean moved; // the user has moved the selection since
+};
+
+static gchar* command_get_name (GtkSourceCompletionProvider* provider) {
+    return g_strdup (_("Commands"));
+}
+
+static gboolean command_match (GtkSourceCompletionProvider* provider,
+        GtkSourceCompletionContext* context) {
+    GtkTextIter cursor;
+    GuName name;
+
+    if (!gtk_source_completion_context_get_iter (context, &cursor)
+            || !find_name (&cursor, &name) || in_comment (&cursor))
+        return FALSE;
+    /*A backslash alone lists every command there is, if asked for.*/
+    return !gtk_text_iter_equal (&name.start, &cursor)
+        || gtk_source_completion_context_get_activation (context)
+           == GTK_SOURCE_COMPLETION_ACTIVATION_USER_REQUESTED;
+}
+
+static gboolean command_get_start (GtkSourceCompletionProvider* provider,
+        GtkSourceCompletionContext* context,
+        GtkSourceCompletionProposal* proposal, GtkTextIter* start) {
+    GtkTextIter cursor;
+    GuName name;
+
+    if (!gtk_source_completion_context_get_iter (context, &cursor)
+            || !find_name (&cursor, &name)) return FALSE;
+    *start = name.start;
+    gtk_text_iter_backward_char (start); // the backslash, which is shown too
+    return TRUE;
+}
+
+/*Propose the commands whose name contains what has been typed.*/
+static void command_populate (GtkSourceCompletionProvider* provider,
+        GtkSourceCompletionContext* context) {
+    GuCommandProvider* self = GU_COMMAND_PROVIDER (provider);
+    GtkTextIter cursor;
+    GuName name;
+    GuEditor* ec = NULL;
+    GuScan* scan = NULL;
+    const GArray* commands = NULL;
+    GArray* rows = NULL;
+    GHashTable* shapes = NULL;
+    GList* proposals = NULL;
+    gchar* typed = NULL;
+
+    self->typed = self->moved = FALSE;
+    if (gtk_source_completion_context_get_iter (context, &cursor)
+            && find_name (&cursor, &name)) ec = find_editor (&cursor);
+    if (!ec) {
+        gtk_source_completion_context_add_proposals (context, provider, NULL,
+                                                     TRUE);
+        return;
+    }
+
+    typed = gtk_text_iter_get_slice (&name.start, &cursor);
+    scan = scan_document (ec);
+    commands = commands_of_packages (scan->packages);
+    rows = g_array_new (FALSE, FALSE, sizeof (GuRow));
+    shapes = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+    for (guint i = 0; i < scan->macros->len; ++i) {
+        const GuMacro* macro = g_ptr_array_index (scan->macros, i);
+        add_row (rows, shapes, scan->used, typed, macro->text,
+                 macro->source ? macro->source : _("this document"),
+                 GU_GROUP_DOCUMENT);
+    }
+    for (guint i = 0; i < commands->len; ++i) {
+        const GuCommand* command = &g_array_index (commands, GuCommand, i);
+        gint group = GU_GROUP_COMMAND;
+
+        if (command->unusual) group = GU_GROUP_UNUSUAL;
+        else if (g_str_has_prefix (command->text, "\\begin{"))
+            group = GU_GROUP_ENVIRONMENT;
+        add_row (rows, shapes, scan->used, typed, command->text,
+                 command->package, group);
+    }
+    g_array_sort (rows, compare_rows);
+
+    if (rows->len)
+        self->typed = STR_EQU (g_array_index (rows, GuRow, 0).text + 1, typed);
+    /*A command typed in full needs no popup unless it can be another's start.*/
+    if (!(self->typed && rows->len == 1)) proposals = row_proposals (rows);
+    gtk_source_completion_context_add_proposals (context, provider, proposals,
+                                                 TRUE);
+    g_list_free_full (proposals, g_object_unref);
+    g_hash_table_destroy (shapes);
+    g_array_free (rows, TRUE);
+    scan_free (scan);
+    g_free (typed);
+}
+
+/*Offer the labels or keys for the braces that a command was completed with.*/
+static gboolean show_references (gpointer data) {
+    GtkTextBuffer* buffer = gtk_text_view_get_buffer (data);
+    GtkTextIter cursor;
+
+    gtk_text_buffer_get_iter_at_mark (buffer, &cursor,
+                                      gtk_text_buffer_get_insert (buffer));
+    if (gtk_widget_get_mapped (data) && completion_in_reference (&cursor))
+        g_signal_emit_by_name (data, "show-completion");
+    return G_SOURCE_REMOVE;
+}
+
+/*Return a snippet of the arguments in text, which follows a name: each is left
+empty and is a stop for Tab. environment is the one to close, or NULL, and
+indent is the space that its \begin has before it.*/
+static gchar* arguments_snippet (const gchar* text, const gchar* environment,
+        const gchar* indent, GtkSourceView* view) {
+    GString* snippet = g_string_new (NULL);
+    gboolean inside = FALSE;
+    guint stop = 0;
+
+    for (const gchar* p = text; *p; ++p) {
+        if (strchr ("}])>", *p)) inside = FALSE;
+        if (!inside) g_string_append_c (snippet, *p);
+        if (!inside && strchr ("{[(<", *p)) {
+            g_string_append_printf (snippet, "$%u", ++stop);
+            inside = TRUE;
+        }
+    }
+    if (environment) {
+        gchar* tab = gtk_source_view_get_insert_spaces_instead_of_tabs (view)
+            ? g_strnfill (gtk_source_view_get_tab_width (view), ' ')
+            : g_strdup ("\t");
+        g_string_append_printf (snippet, "\n%s%s$%u\n%s\\end{%s}", indent, tab,
+                                ++stop, indent, environment);
+        g_free (tab);
+    }
+    if (stop) g_string_append (snippet, "$0");
+    return g_string_free (snippet, FALSE);
+}
+
+/*Replace the name at cursor with the chosen command, and add its arguments
+unless they are there already.*/
+static gboolean command_activate (GtkSourceCompletionProvider* provider,
+        GtkSourceCompletionProposal* proposal, GtkTextIter* cursor) {
+    GtkTextBuffer* buffer = gtk_text_iter_get_buffer (cursor);
+    GuEditor* ec = find_editor (cursor);
+    GtkTextIter from, to;
+    GuName name;
+    gchar *text, *chosen, *indent;
+    gchar *environment = NULL, *snippet = NULL;
+    gsize length = 0;
+    gboolean keep = FALSE;
+
+    if (!ec || !find_name (cursor, &name)) return TRUE;
+    text = gtk_source_completion_proposal_get_text (proposal);
+    length = 1 + name_length (text);
+    if (g_str_has_prefix (text, "\\begin{"))
+        environment = g_strndup (text + 7, length - 7); // 7 = "\begin{"
+    keep = name.ended && name.environment == (environment != NULL);
+    if (!keep) {
+        name.end = *cursor;
+        /*The star or the closing brace belongs to the name here.*/
+        if (text[length] == '*' || environment) ++length;
+    } else if (!environment && text[length] == '*') {
+        /*The star that is there already is kept, or one is added.*/
+        if (gtk_text_iter_get_char (&name.end) == '*')
+            gtk_text_iter_forward_char (&name.end);
+        ++length;
+    }
+    chosen = g_strndup (text + 1, length - 1);
+
+    from = *cursor;
+    gtk_text_iter_set_line_offset (&from, 0);
+    to = from;
+    while (gtk_text_iter_get_char (&to) == ' '
+            || gtk_text_iter_get_char (&to) == '\t')
+        gtk_text_iter_forward_char (&to);
+    indent = gtk_text_iter_get_slice (&from, &to);
+
+    gtk_text_buffer_begin_user_action (buffer);
+    replace_around (cursor, &name.start, &name.end, chosen);
+    if (!keep) {
+        snippet = arguments_snippet (text + length, environment, indent,
+                                     ec->view);
+        if (*snippet) snippets_insert (gummi_get_snippets (), ec, snippet);
+    }
+    gtk_text_buffer_end_user_action (buffer);
+
+    gtk_text_buffer_get_iter_at_mark (buffer, cursor,
+                                      gtk_text_buffer_get_insert (buffer));
+    /*The popup closes after this returns, and only then can it open again.*/
+    if (completion_in_reference (cursor))
+        gdk_threads_add_idle_full (G_PRIORITY_DEFAULT_IDLE, show_references,
+                                   g_object_ref (ec->view), g_object_unref);
+    g_free (snippet);
+    g_free (indent);
+    g_free (chosen);
+    g_free (environment);
+    g_free (text);
+    return TRUE;
+}
+
+static void command_iface_init (GtkSourceCompletionProviderIface* iface) {
+    iface->get_name = command_get_name;
+    iface->get_interactive_delay = provider_get_delay;
+    iface->match = command_match;
+    iface->get_start_iter = command_get_start;
+    iface->populate = command_populate;
+    iface->activate_proposal = command_activate;
+}
+
+G_DEFINE_TYPE_WITH_CODE (GuCommandProvider, gu_command_provider, G_TYPE_OBJECT,
+        G_IMPLEMENT_INTERFACE (GTK_SOURCE_TYPE_COMPLETION_PROVIDER,
+                               command_iface_init))
+
+static void gu_command_provider_class_init (GuCommandProviderClass* klass) {
+}
+
+static void gu_command_provider_init (GuCommandProvider* provider) {
+}
+
+static void on_selection_moved (GuCommandProvider* provider) {
+    provider->moved = TRUE;
+}
+
+/*Let Return end the line after a command typed in full, such as \item, which
+the popup would otherwise take to choose that same command. A popup of labels
+is left alone: the cursor is not in the name of a command then.*/
+static gboolean on_return_pressed (GtkSourceView* view, GdkEventKey* event,
+        GuCommandProvider* provider) {
+    GtkTextBuffer* buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (view));
+    GtkTextIter cursor;
+
+    if (event->keyval != GDK_KEY_Return || !provider->typed || provider->moved)
+        return FALSE;
+    gtk_text_buffer_get_iter_at_mark (buffer, &cursor,
+                                      gtk_text_buffer_get_insert (buffer));
+    if (find_name (&cursor, NULL))
+        gtk_source_completion_hide (gtk_source_view_get_completion (view));
+    return FALSE;
+}
+
+static void add_provider (GtkSourceCompletion* completion, gpointer provider) {
     GError* err = NULL;
 
-    if (!gtk_source_completion_add_provider (completion,
-            GTK_SOURCE_COMPLETION_PROVIDER (provider), &err)) {
-        slog (L_WARNING, "Cannot complete labels: %s\n", err->message);
+    if (!gtk_source_completion_add_provider (completion, provider, &err)) {
+        slog (L_WARNING, "Cannot complete: %s\n", err->message);
         g_error_free (err);
     }
-    /*The header would name the only provider above every list.*/
-    g_object_set (completion, "show-headers", FALSE, NULL);
     g_object_unref (provider); // the completion holds its own reference
+}
+
+void completion_attach (GtkSourceView* view) {
+    GuCommandProvider* commands = g_object_new (GU_TYPE_COMMAND_PROVIDER, NULL);
+    GtkSourceCompletion* completion = NULL;
+
+    /*Before the view makes its completion, so that this handler comes first.*/
+    g_signal_connect_object (view, "key-press-event",
+                             G_CALLBACK (on_return_pressed), commands, 0);
+    completion = gtk_source_view_get_completion (view);
+    g_signal_connect_object (completion, "move-cursor",
+                             G_CALLBACK (on_selection_moved), commands,
+                             G_CONNECT_SWAPPED);
+    g_signal_connect_object (completion, "move-page",
+                             G_CALLBACK (on_selection_moved), commands,
+                             G_CONNECT_SWAPPED);
+    add_provider (completion, g_object_new (GU_TYPE_LABEL_PROVIDER, NULL));
+    add_provider (completion, commands);
+    /*Only one of the providers has proposals at a time, and its header would
+    stand above every list.*/
+    g_object_set (completion, "show-headers", FALSE, NULL);
 }
 
 /*GtkSourceView 4.8.4 destroys the popup's info window before the popup, whose

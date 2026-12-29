@@ -47,10 +47,14 @@
 #include "gui/gui-main.h"
 #include "utils.h"
 
+extern GummiGui* gui;
+
 static void on_inserted_text(GtkTextBuffer *textbuffer,GtkTextIter *location,
                              gchar *text,gint len, gpointer user_data);
 static void on_delete_range(GtkTextBuffer *textbuffer,GtkTextIter *start,
                              GtkTextIter *end, gpointer user_data);
+static gboolean on_button_press_cb (GtkWidget* view, GdkEventButton* event,
+                                    gpointer user);
 
 const gchar style[][3][20] = {
     { "tool_bold", "\\textbf{", "}" },
@@ -133,6 +137,8 @@ GuEditor* editor_new (GuMotion* mc) {
     active one when it is destroyed.*/
     g_signal_connect (ec->buffer, "notify::cursor-position",
                 G_CALLBACK (statusbar_update_position), NULL);
+    g_signal_connect (ec->view, "button-press-event",
+                G_CALLBACK (on_button_press_cb), NULL);
     g_signal_connect (ec->view, "notify::overwrite",
                 G_CALLBACK (statusbar_update_position), NULL);
     g_signal_connect (ec->view, "notify::tab-width",
@@ -159,6 +165,29 @@ void editor_destroy (GuEditor* ec) {
     editor_fileinfo_cleanup (ec);
     g_free (ec->term);
     g_free(ec);
+}
+
+/*Ctrl+click puts the cursor at the click and shows its place in the preview, as
+Ctrl+click in the preview shows the place in the text.*/
+static gboolean on_button_press_cb (GtkWidget* view, GdkEventButton* event,
+        gpointer user) {
+    GtkTextView* text = GTK_TEXT_VIEW (view);
+    GtkTextIter iter;
+    gint x, y;
+
+    if (event->type != GDK_BUTTON_PRESS || event->button != GDK_BUTTON_PRIMARY
+            || (event->state & gtk_accelerator_get_default_mod_mask ())
+               != GDK_CONTROL_MASK
+            || event->window != gtk_text_view_get_window (text, GTK_TEXT_WINDOW_TEXT))
+        return FALSE;
+
+    gtk_text_view_window_to_buffer_coords (text, GTK_TEXT_WINDOW_TEXT,
+            (gint) event->x, (gint) event->y, &x, &y);
+    gtk_text_view_get_iter_at_location (text, &iter, x, y);
+    gtk_text_buffer_place_cursor (gtk_text_view_get_buffer (text), &iter);
+    gtk_widget_grab_focus (view);
+    previewgui_show_cursor (gui->previewgui);
+    return TRUE;
 }
 
 static void on_inserted_text(GtkTextBuffer *textbuffer,GtkTextIter *location,

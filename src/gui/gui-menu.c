@@ -384,6 +384,11 @@ void on_menu_gotoline_activate (GtkWidget *widget, void *user) {
     gotogui_main (gui->gotogui);
 }
 
+G_MODULE_EXPORT
+void on_menu_showpreview_activate (GtkWidget *widget, void *user) {
+    previewgui_show_cursor (gui->previewgui);
+}
+
 /*******************************************************************************
  * DOCUMENT MENU                                                               *
  ******************************************************************************/

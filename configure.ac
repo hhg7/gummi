@@ -92,6 +92,7 @@ AC_CONFIG_FILES([Makefile
 		 data/icons/Makefile
 		 data/snippets/Makefile
 		 data/styles/Makefile
+		 data/commands/Makefile
 		 data/misc/Makefile
 		 lib/Makefile
 		 po/Makefile.in

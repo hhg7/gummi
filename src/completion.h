@@ -32,8 +32,9 @@
 
 #include <gtksourceview/gtksource.h>
 
-/*Offer labels in view while a reference command such as \ref{} is typed, and
-bibliography keys while a citation command such as \cite{} is.*/
+/*Offer commands in view while the name of one is typed, labels while the
+argument of a reference command such as \ref{} is, and bibliography keys while
+that of a citation command such as \cite{} is.*/
 void completion_attach (GtkSourceView* view);
 
 /*Prepare view, which had completion_attach(), to be destroyed.*/

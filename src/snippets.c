@@ -231,13 +231,17 @@ void snippets_set_accelerator (GuSnippets* sc, gchar* config) {
 
 void snippets_activate (GuSnippets* sc, GuEditor* ec, gchar* key) {
     gchar* snippet = NULL;
-    GuSnippetInfo* new_info = NULL;
-    GtkTextIter start, end;
 
     slog (L_DEBUG, "Snippet `%s' activated\n", key);
 
     snippet = snippets_get_value (sc, key);
     g_return_if_fail (snippet != NULL);
+    snippets_insert (sc, ec, snippet);
+}
+
+void snippets_insert (GuSnippets* sc, GuEditor* ec, gchar* snippet) {
+    GuSnippetInfo* new_info = NULL;
+    GtkTextIter start, end;
 
     new_info = snippets_parse (snippet);
 

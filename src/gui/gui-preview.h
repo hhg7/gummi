@@ -160,11 +160,16 @@ struct _GuPreviewGui {
     gint ascroll_dist_y;
 
     GSList *sync_nodes;
+    GSList *shown_nodes; // highlighted by previewgui_show_cursor()
+    guint shown_timer; // ends the highlight, 0 = none
+    guint shown_run; // GuLatex.runs when they were found
+    guint show_serial; // editor to show once its compile ends, 0 = none
 };
 
 GuPreviewGui* previewgui_init (GtkBuilder * builder);
 void previewgui_set_pdffile (GuPreviewGui* prev, const gchar *uri);
 void previewgui_refresh (GuPreviewGui* prev, GtkTextIter *sync_to, gchar* tex_file);
+void previewgui_show_cursor (GuPreviewGui* pc);
 void previewgui_set_pagedata (GuPreviewGui* prev);
 void previewgui_goto_page (GuPreviewGui* prev, int page_number);
 void previewgui_scroll_to_page (GuPreviewGui* pc, int page);

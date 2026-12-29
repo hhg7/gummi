@@ -146,6 +146,7 @@ static void synctex_scroll_to_node (GuPreviewGui* pc, SyncNode* node);
 static SyncNode* synctex_one_node_found (GuPreviewGui* pc);
 static void synctex_merge_nodes (GuPreviewGui* pc);
 static void synctex_clear_sync_nodes (GuPreviewGui* pc);
+static void clear_shown_nodes (GuPreviewGui* pc);
 
 // Page Layout functions
 static inline LayeredRectangle get_fov (GuPreviewGui* pc);
@@ -549,6 +550,7 @@ gboolean on_document_compiled (gpointer data) {
         gchar* log = g_strdup (latex->compilelog);
         memcpy (lines, latex->errorlines, sizeof (latex->errorlines));
         gboolean bib_flawed = latex->bib_flawed;
+        guint runs = latex->runs;
         g_mutex_unlock (&latex->result_mutex);
         gboolean failed = (lines[0] != 0);
 
@@ -581,11 +583,16 @@ gboolean on_document_compiled (gpointer data) {
             }
             if (pc->errormode) previewgui_stop_errormode (pc);
         }
+        /*A new PDF may have the highlighted text elsewhere.*/
+        if (pc->show_serial == editor->serial
+                || (pc->shown_nodes && pc->shown_run != runs && !failed))
+            previewgui_show_cursor (pc);
     }
     return FALSE;
 }
 
 gboolean on_document_error (gpointer data) {
+    gui->previewgui->show_serial = 0;
     previewgui_start_errormode (gui->previewgui, (const gchar*) data);
     return FALSE;
 }
@@ -1121,6 +1128,9 @@ static gboolean synctex_run_parser(GuPreviewGui* pc, GtkTextIter *sync_to, gchar
 
     synctex_clear_sync_nodes(pc);
 
+    // The document was compiled without SyncTeX
+    if (sync_scanner == NULL) return FALSE;
+
     if (synctex_display_query (sync_scanner, tex_file, line, column, -1) > 0) {
         synctex_node_p node;
 
@@ -1131,6 +1141,11 @@ static gboolean synctex_run_parser(GuPreviewGui* pc, GtkTextIter *sync_to, gchar
             SyncNode *sn = g_new0(SyncNode, 1);
 
             sn->page = synctex_node_page(node) - 1; // syncTeX counts from 1, but poppler from 0
+            /*The files on disk can be newer than the document loaded.*/
+            if (sn->page < 0 || sn->page >= pc->n_pages) {
+                g_free(sn);
+                continue;
+            }
             sn->x = synctex_node_box_visible_h(node);
             sn->y = synctex_node_box_visible_v(node);
             sn->width = synctex_node_box_visible_width(node);
@@ -1305,6 +1320,258 @@ static void synctex_clear_sync_nodes(GuPreviewGui* pc) {
 
     g_slist_free (pc->sync_nodes);
     pc->sync_nodes = NULL;
+}
+
+/*Showing the cursor's place in the preview: Search > Show in Preview, F7, and
+Ctrl+click in the text.
+
+SyncTeX knows source lines, not words. A paragraph typed as one long line gives
+a box for each of its typeset lines, so the words around the cursor choose among
+the boxes.*/
+
+/*Words compared on each side of the word at the cursor. A guess: about half a
+typeset line, so that most of them fall in the cursor's own.*/
+#define SHOW_WORDS 5
+
+/*How long the highlight stays, in ms. A guess: the animated scroll takes the
+first part of it, and the rest is for finding the place by eye.*/
+#define SHOW_MS 2500
+
+/*Space between a box and the edge of its highlight, in points. A box ends at the
+baseline, and this covers most of a descender.*/
+#define SHOW_PADDING 2
+
+static void clear_shown_nodes (GuPreviewGui* pc) {
+    if (pc->shown_timer) g_source_remove (pc->shown_timer);
+    pc->shown_timer = 0;
+    g_slist_free_full (pc->shown_nodes, g_free);
+    pc->shown_nodes = NULL;
+    gtk_widget_queue_draw (pc->drawarea);
+}
+
+static gboolean on_shown_timeout (gpointer user) {
+    GuPreviewGui* pc = GU_PREVIEW_GUI (user);
+
+    pc->shown_timer = 0; // removed by the return value
+    clear_shown_nodes (pc);
+    return G_SOURCE_REMOVE;
+}
+
+/*A pattern for the word from start to end. NFKC splits the ligatures that a PDF
+may hold, as node_text() does with the other side.*/
+static GRegex* word_regex (const GtkTextIter* start, const GtkTextIter* end) {
+    gchar* text = gtk_text_iter_get_text (start, end);
+    gchar* plain = g_utf8_normalize (text, -1, G_NORMALIZE_NFKC);
+    gchar* escaped = g_regex_escape_string (plain, -1);
+    gchar* pattern = g_strconcat ("\\b", escaped, "\\b", NULL);
+    GRegex* regex = g_regex_new (pattern, G_REGEX_CASELESS, 0, NULL);
+
+    g_free (text);
+    g_free (plain);
+    g_free (escaped);
+    g_free (pattern);
+    return regex;
+}
+
+/*Fill words with patterns for the words around cursor in its line: the one at the
+cursor, or else the one before it, in the middle, and its neighbors on either
+side in their order. An entry without a word is NULL.*/
+static void words_around (const GtkTextIter* cursor,
+        GRegex* words[2 * SHOW_WORDS + 1]) {
+    GtkTextIter first = *cursor, last = *cursor, start, end;
+    gint i;
+
+    gtk_text_iter_set_line_offset (&first, 0);
+    if (!gtk_text_iter_ends_line (&last)) gtk_text_iter_forward_to_line_end (&last);
+
+    start = *cursor;
+    for (i = SHOW_WORDS; i >= 0; --i) {
+        /*Only the first can be at the start of its word already.*/
+        if (i < SHOW_WORDS || !gtk_text_iter_starts_word (&start))
+            if (!gtk_text_iter_backward_word_start (&start)) break;
+        if (gtk_text_iter_compare (&start, &first) < 0) break;
+        end = start;
+        gtk_text_iter_forward_word_end (&end);
+        words[i] = word_regex (&start, &end);
+    }
+
+    end = *cursor;
+    if (gtk_text_iter_starts_word (&end) || gtk_text_iter_inside_word (&end))
+        gtk_text_iter_forward_word_end (&end);
+    for (i = SHOW_WORDS + 1; i <= 2 * SHOW_WORDS; ++i) {
+        /*The return value is FALSE also for a word that ends the text.*/
+        start = end;
+        gtk_text_iter_forward_word_end (&end);
+        if (gtk_text_iter_equal (&start, &end) || !gtk_text_iter_ends_word (&end)
+                || gtk_text_iter_compare (&end, &last) > 0) break;
+        start = end;
+        gtk_text_iter_backward_word_start (&start);
+        words[i] = word_regex (&start, &end);
+    }
+}
+
+/*The text of the PDF in node's box: the characters whose centers are within it.
+poppler_page_get_text_for_area() would not do. It returns what a drag of the
+mouse from corner to corner selects, which can be other lines or nothing. text
+and rects are the page's, as poppler_page_get_text() and
+poppler_page_get_text_layout() give them.*/
+static gchar* node_text (const SyncNode* node, const gchar* text,
+        const PopplerRectangle* rects, guint n_rects) {
+    GString* inside = g_string_new (NULL);
+    gchar* plain;
+    guint i;
+
+    for (i = 0; *text && i < n_rects; ++i, text = g_utf8_next_char (text)) {
+        const gdouble x = (rects[i].x1 + rects[i].x2) / 2;
+        const gdouble y = (rects[i].y1 + rects[i].y2) / 2;
+
+        if (x >= node->x && x <= node->x + node->width
+                && y >= node->y && y <= node->y + node->height)
+            g_string_append_unichar (inside, g_utf8_get_char (text));
+        else
+            g_string_append_c (inside, ' '); // keeps the words around it apart
+    }
+    plain = g_utf8_normalize (inside->str, -1, G_NORMALIZE_NFKC);
+    g_string_free (inside, TRUE);
+    return plain;
+}
+
+/*Score each node by the words around cursor that its box contains. A word counts
+the more the closer it is to the cursor. A box without height, such as an empty
+page header, gets -1: it counts only if there is no other.*/
+static void score_nodes (GuPreviewGui* pc, GSList* nodes,
+        const GtkTextIter* cursor) {
+    GRegex* words[2 * SHOW_WORDS + 1] = { NULL };
+    PopplerRectangle* rects = NULL;
+    guint n_rects = 0;
+    gchar* page_text = NULL;
+    gint page = -1; // the one that page_text and rects are of, -1 = none
+    GSList* el;
+    gint i;
+
+    words_around (cursor, words);
+    for (el = nodes; el; el = el->next) {
+        SyncNode* node = el->data;
+        gchar* text;
+
+        if (node->page != page) {
+            PopplerPage* ppage = poppler_document_get_page (pc->doc, node->page);
+
+            g_free (page_text);
+            g_free (rects);
+            rects = NULL;
+            n_rects = 0;
+            page_text = poppler_page_get_text (ppage);
+            poppler_page_get_text_layout (ppage, &rects, &n_rects);
+            page = node->page;
+            g_object_unref (ppage);
+        }
+        text = node_text (node, page_text, rects, n_rects);
+
+        for (i = 0; i <= 2 * SHOW_WORDS; ++i)
+            if (words[i] && g_regex_match (words[i], text, 0, NULL))
+                node->score += SHOW_WORDS + 1 - ABS (i - SHOW_WORDS);
+        if (node->height <= 0) node->score = -1;
+        g_free (text);
+    }
+    g_free (page_text);
+    g_free (rects);
+    for (i = 0; i <= 2 * SHOW_WORDS; ++i)
+        if (words[i]) g_regex_unref (words[i]);
+}
+
+/*Whether a's box holds all of b's.*/
+static gboolean node_contains (const SyncNode* a, const SyncNode* b) {
+    return a->page == b->page && a->x <= b->x && a->y <= b->y
+        && a->x + a->width >= b->x + b->width
+        && a->y + a->height >= b->y + b->height;
+}
+
+/*Order nodes from the top of the document down.*/
+static gint compare_nodes (gconstpointer a, gconstpointer b) {
+    const SyncNode *m = a, *n = b;
+
+    return m->page != n->page ? m->page - n->page : m->y - n->y;
+}
+
+/*Take from pc->sync_nodes the boxes to highlight, from the top down: those with
+the best score, and of boxes within each other the innermost.*/
+static GSList* take_best_nodes (GuPreviewGui* pc) {
+    GSList *best = NULL, *el, *other;
+    gint score = -1;
+
+    for (el = pc->sync_nodes; el; el = el->next)
+        score = MAX (score, ((SyncNode*) el->data)->score);
+
+    for (el = pc->sync_nodes; el; el = el->next) {
+        SyncNode* node = el->data;
+        gboolean keep = node->score == score;
+
+        /*Of two equal boxes the later one stays.*/
+        for (other = pc->sync_nodes; other && keep; other = other->next) {
+            SyncNode* o = other->data;
+            if (o != node && o->score == score && node_contains (node, o)
+                    && (!node_contains (o, node)
+                        || g_slist_position (pc->sync_nodes, other)
+                           > g_slist_position (pc->sync_nodes, el)))
+                keep = FALSE;
+        }
+        if (keep) best = g_slist_insert_sorted (best,
+                g_memdup2 (node, sizeof *node), compare_nodes);
+    }
+    synctex_clear_sync_nodes (pc);
+    return best;
+}
+
+/*Scroll the preview to the text at the active tab's cursor and highlight it for a
+moment. The place is that of the last compile: lines added or removed since then
+shift it. During a compile, wait for its end.*/
+void previewgui_show_cursor (GuPreviewGui* pc) {
+    GuEditor* editor = gummi_get_active_editor ();
+    const gchar* problem = NULL;
+    GtkTextIter cursor;
+
+    pc->show_serial = 0;
+    if (!editor) return; // no tab is open
+
+    if (!config_get_boolean ("Compile", "synctex")) {
+        statusbar_set_message (_("To show text in the preview, turn on "
+                                 "Enable SyncTeX in Preferences > Compilation"));
+        return;
+    }
+    if (!gtk_widget_get_visible (GTK_WIDGET (gui->rightpane))) {
+        statusbar_set_message (_("The preview is hidden: F8 shows it"));
+        return;
+    }
+    /*The compile thread holds the mutex while it writes the PDF and the SyncTeX
+    file. on_document_compiled() then calls this function again.*/
+    if (!g_mutex_trylock (&gummi->motion->compile_mutex)) {
+        pc->show_serial = editor->serial;
+        return;
+    }
+
+    clear_shown_nodes (pc);
+    editor_get_current_iter (editor, &cursor);
+    if (pc->errormode || !pc->uri || !pc->doc) {
+        problem = _("There is no preview of this document to show the text in");
+    } else if (!synctex_run_parser (pc, &cursor, editor->workfile)) {
+        problem = _("The preview has no SyncTeX data: compile the document again");
+    } else if (!pc->sync_nodes) {
+        problem = _("SyncTeX finds no place in the preview for this line");
+    } else {
+        score_nodes (pc, pc->sync_nodes, &cursor);
+        pc->shown_nodes = take_best_nodes (pc);
+        pc->shown_run = gummi->latex->runs;
+        /*The pane may show the build log instead; page 0 is the preview.*/
+        gtk_notebook_set_current_page (GTK_NOTEBOOK (
+                gtk_builder_get_object (gui->builder, "right_notebook")), 0);
+        synctex_scroll_to_node (pc, pc->shown_nodes->data);
+        /*The scroll does not update the page number.*/
+        previewgui_set_current_page (pc, ((SyncNode*) pc->shown_nodes->data)->page);
+        pc->shown_timer = gdk_threads_add_timeout (SHOW_MS, on_shown_timeout, pc);
+    }
+    g_mutex_unlock (&gummi->motion->compile_mutex);
+    if (problem) statusbar_set_message (problem);
 }
 
 static void synctex_scroll_to_node (GuPreviewGui* pc, SyncNode* node) {
@@ -1553,6 +1820,8 @@ void previewgui_reset (GuPreviewGui* pc) {
     /* reset uri */
     g_free (pc->uri);
     pc->uri = NULL;
+    clear_shown_nodes (pc);
+    pc->show_serial = 0;
 
     /*Here for a document just opened or switched to, whose compile may be
     paused or fail; each compile updates the pane as well.*/
@@ -1734,6 +2003,20 @@ static void paint_page (cairo_t *cr, GuPreviewGui* pc, gint page, gint x, gint y
 
         nl = nl->next;
     }
+
+    /*One path for all boxes, so that overlaps are not painted twice.*/
+    for (nl = pc->shown_nodes; nl != NULL; nl = nl->next) {
+        SyncNode *sn = nl->data;
+
+        if (sn->page == page) {
+            cairo_rectangle (cr, x + (sn->x - SHOW_PADDING) * pc->scale,
+                             y + (sn->y - SHOW_PADDING) * pc->scale,
+                             (sn->width + 2 * SHOW_PADDING) * pc->scale,
+                             (sn->height + 2 * SHOW_PADDING) * pc->scale);
+        }
+    }
+    cairo_set_source_rgba (cr, 1, 0.8, 0, 0.4); // yellow, also on a dark slide
+    cairo_fill (cr);
 
     cairo_surface_destroy(rendering);
 }
