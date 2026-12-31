@@ -1053,6 +1053,42 @@
                       </object>
                     </child>
                     <child>
+                      <object class="GtkSeparatorMenuItem" id="separator_textstyle">
+                        <property name="visible">True</property>
+                        <property name="can-focus">False</property>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkMenuItem" id="menu_bold">
+                        <property name="visible">True</property>
+                        <property name="can-focus">False</property>
+                        <property name="label" translatable="yes">_Bold</property>
+                        <property name="use-underline">True</property>
+                        <signal name="activate" handler="on_tool_textstyle_bold_activate" swapped="no"/>
+                        <accelerator key="b" signal="activate" modifiers="GDK_CONTROL_MASK"/>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkMenuItem" id="menu_italic">
+                        <property name="visible">True</property>
+                        <property name="can-focus">False</property>
+                        <property name="label" translatable="yes">_Italic</property>
+                        <property name="use-underline">True</property>
+                        <signal name="activate" handler="on_tool_textstyle_italic_activate" swapped="no"/>
+                        <accelerator key="i" signal="activate" modifiers="GDK_CONTROL_MASK"/>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkMenuItem" id="menu_underline">
+                        <property name="visible">True</property>
+                        <property name="can-focus">False</property>
+                        <property name="label" translatable="yes">U_nderline</property>
+                        <property name="use-underline">True</property>
+                        <signal name="activate" handler="on_tool_textstyle_underline_activate" swapped="no"/>
+                        <accelerator key="u" signal="activate" modifiers="GDK_CONTROL_MASK"/>
+                      </object>
+                    </child>
+                    <child>
                       <object class="GtkSeparatorMenuItem" id="&lt;seperator&gt;">
                         <property name="visible">True</property>
                         <property name="can-focus">False</property>
@@ -1238,7 +1274,7 @@ Requires that the document is compiled with the SyncTeX typesetting option.</pro
                         <property name="label" translatable="yes">Go to _Line...</property>
                         <property name="use-underline">True</property>
                         <signal name="activate" handler="on_menu_gotoline_activate" swapped="no"/>
-                        <accelerator key="i" signal="activate" modifiers="GDK_CONTROL_MASK"/>
+                        <accelerator key="l" signal="activate" modifiers="GDK_CONTROL_MASK"/>
                       </object>
                     </child>
                     <child>

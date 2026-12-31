@@ -27,7 +27,7 @@
  * OTHER DEALINGS IN THE SOFTWARE.
  */
 
-/*Search > Go to Line, Ctrl+I, modeled on gedit 48.1: an entry in the top right
+/*Search > Go to Line, Ctrl+L, modeled on gedit 48.1: an entry in the top right
 corner of the text, which moves the cursor as a number is typed. Return, or a
 click elsewhere, closes it; Escape also puts the cursor back. What may be typed
 is described at editor_goto().*/

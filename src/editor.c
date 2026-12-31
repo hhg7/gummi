@@ -57,9 +57,6 @@ static gboolean on_button_press_cb (GtkWidget* view, GdkEventButton* event,
                                     gpointer user);
 
 const gchar style[][3][20] = {
-    { "tool_bold", "\\textbf{", "}" },
-    { "tool_italic", "\\emph{", "}" },
-    { "tool_unline", "\\underline{", "}" },
     { "tool_left", "\\begin{flushleft}", "\\end{flushleft}"},
     { "tool_center", "\\begin{center}", "\\end{center}"},
     { "tool_right", "\\begin{flushright}", "\\end{flushright}"}
@@ -336,14 +333,17 @@ static gboolean on_disk_settled (gpointer user) {
     return G_SOURCE_REMOVE;
 }
 
+/*Return the ms to wait after event until the write that raised it has ended.*/
+guint editor_disk_wait (GFileMonitorEvent event) {
+    return event == G_FILE_MONITOR_EVENT_CHANGED
+            || event == G_FILE_MONITOR_EVENT_CREATED
+            ? DISK_WRITING_MS : DISK_SETTLE_MS;
+}
+
 static void on_disk_monitor_changed (GFileMonitor* monitor, GFile* file,
         GFile* other, GFileMonitorEvent event, gpointer user) {
     GuEditor* ec = GU_EDITOR (user);
-    guint wait = DISK_SETTLE_MS;
 
-    if (event == G_FILE_MONITOR_EVENT_CHANGED
-            || event == G_FILE_MONITOR_EVENT_CREATED)
-        wait = DISK_WRITING_MS;
     /*The file has changed since a reload failed, perhaps by a chmod that makes
     it readable, so it is worth asking about again.*/
     ec->disk_reload_failed = FALSE;
@@ -353,7 +353,8 @@ static void on_disk_monitor_changed (GFileMonitor* monitor, GFile* file,
     it must be called with the lock held, as GTK's own handlers are. Under
     g_timeout_add() it returned holding the lock, and Gummi deadlocked on its
     next event.*/
-    ec->disk_settle_id = gdk_threads_add_timeout (wait, on_disk_settled, ec);
+    ec->disk_settle_id = gdk_threads_add_timeout (editor_disk_wait (event),
+                                                  on_disk_settled, ec);
 }
 
 static void editor_disk_monitor_start (GuEditor* ec) {
@@ -645,7 +646,7 @@ void editor_insert_bib (GuEditor* ec, const gchar* package) {
 void editor_set_selection_textstyle (GuEditor* ec, const gchar* type) {
     GtkTextIter start, end;
     gint i = 0, selected = 0;
-    const gchar* selected_text = 0;
+    gchar* selected_text = NULL;
     gint style_size = sizeof (style) / sizeof (style[0]);
     gchar** result = NULL;
     GError* err = NULL;
@@ -699,17 +700,759 @@ void editor_set_selection_textstyle (GuEditor* ec, const gchar* type) {
     gtk_text_buffer_delete (ec_buffer, &start, &end);
     gtk_text_buffer_insert (ec_buffer, &start, outtext, -1);
     end = start;
-    gtk_text_iter_backward_chars (&start, strlen (outtext));
+    gtk_text_iter_backward_chars (&start, g_utf8_strlen (outtext, -1));
     gtk_text_buffer_select_range (ec_buffer, &start, &end);
     gtk_text_buffer_end_user_action (ec_buffer);
     gtk_text_buffer_set_modified (ec_buffer, TRUE);
 
 cleanup:
+    g_free (selected_text);
     g_free (outtext);
     g_free (regexbuf);
     g_strfreev (result);
     g_match_info_free (match_info);
     g_regex_unref (match_str);
+}
+
+/*Bold, italics and underlining, toggled as Word does with Ctrl+B, Ctrl+I and
+Ctrl+U: see editor_toggle_textstyle().*/
+
+/*The commands of each style. The first of a style is the one inserted; the
+others are recognized, and removed when the style is turned off.*/
+static const struct {
+    const gchar* name;
+    GuTextStyle style;
+} style_commands[] = {
+    { "textbf", TEXTSTYLE_BOLD },
+    { "emph", TEXTSTYLE_ITALIC }, { "textit", TEXTSTYLE_ITALIC },
+    { "underline", TEXTSTYLE_UNDERLINE }, { "uline", TEXTSTYLE_UNDERLINE }
+};
+
+/*Commands that a style command cannot hold, or should not. A style goes around
+the text on either side of them.*/
+static const gchar* const style_breaks[] = {
+    "item", "par", "hline", "toprule", "midrule", "bottomrule", "verb", NULL
+};
+
+/*Commands that a style goes inside of: into the last argument.*/
+static const gchar* const style_holders[] = {
+    "part", "chapter", "section", "subsection", "subsubsection", "paragraph",
+    "subparagraph", "caption", "title", "author", "multicolumn", "multirow",
+    NULL
+};
+
+/*Environments that keep their contents as they are, without a final *.*/
+static const gchar* const style_opaque[] = {
+    "equation", "align", "alignat", "flalign", "gather", "multline",
+    "eqnarray", "math", "displaymath", "verbatim", "lstlisting", "minted",
+    "tikzpicture", NULL
+};
+
+/*The text and its structure. An offset counts characters, as GtkTextIter does.
+All arrays have one element for each character, -1 where it does not apply.*/
+typedef struct {
+    gunichar* text; // ends in 0
+    gint from, to;  // the part looked at: the whole text, or one comment
+    gint* partner;  // of a brace or $, the one it pairs with
+    gint* command;  // of each character of \name, \% or \verb|x|, its backslash
+    gint* comment;  // of each character of a comment, its %
+} GuTexText;
+
+typedef struct {
+    gint start, end;
+} GuPiece;
+
+typedef struct {
+    gint at, length; // what is deleted
+    gchar* text;     // what is put in its place
+} GuEdit;
+
+static gboolean is_letter (gunichar c) {
+    return c < 128 && g_ascii_isalpha (c);
+}
+
+static gboolean is_blank (gunichar c) {
+    return c == ' ' || c == '\t' || c == '\r'; // \r: of a line ended by \r\n
+}
+
+/*Whether the command whose backslash is at i is \name.*/
+static gboolean command_is (const GuTexText* t, gint i, const gchar* name) {
+    for (++i; *name; ++i, ++name)
+        if (t->text[i] != (guchar) *name) return FALSE;
+    return !is_letter (t->text[i]);
+}
+
+static gboolean command_in (const GuTexText* t, gint i,
+        const gchar* const* names) {
+    for (; *names; ++names)
+        if (command_is (t, i, *names)) return TRUE;
+    return FALSE;
+}
+
+static gint command_end (const GuTexText* t, gint i) {
+    gint end = i;
+    while (end < t->to && t->command[end] == i) ++end;
+    return end;
+}
+
+/*Find the commands, comments and pairs between from and to. In a comment, which
+is looked at by itself, % is an ordinary character.*/
+static void tex_text_scan (GuTexText* t, gint from, gint to,
+        gboolean in_comment) {
+    const gunichar* s = t->text;
+    GArray* open = g_array_new (FALSE, FALSE, sizeof (gint));
+    gint math = -1; // the $ that began the formula
+
+    t->from = from;
+    t->to = to;
+    for (gint i = from; i < to; ++i)
+        t->partner[i] = t->command[i] = t->comment[i] = -1;
+
+    for (gint i = from; i < to; ++i) {
+        if (s[i] == '\\') {
+            gint end = i + 1;
+            while (end < to && is_letter (s[end])) ++end;
+            if (end == i + 1 && end < to) ++end; // \%, \{ or another symbol
+            if (command_is (t, i, "verb")) {
+                gint close = end + (s[end] == '*');
+                const gunichar mark = s[close];
+                do ++close;
+                while (close < to && s[close] != mark && s[close] != '\n');
+                if (close < to && s[close] == mark) end = close + 1;
+            }
+            for (gint start = i; i < end; ++i) t->command[i] = start;
+            --i;
+        } else if (s[i] == '%' && !in_comment) {
+            for (gint start = i; i < to && s[i] != '\n'; ++i)
+                t->comment[i] = start;
+            --i; // the line break may begin an empty line
+        } else if (s[i] == '{') {
+            g_array_append_val (open, i);
+        } else if (s[i] == '}' && open->len) {
+            gint start = g_array_index (open, gint, open->len - 1);
+            g_array_set_size (open, open->len - 1);
+            t->partner[start] = i;
+            t->partner[i] = start;
+        } else if (s[i] == '$') {
+            gboolean display = i + 1 < to && s[i + 1] == '$';
+            if (math < 0) {
+                math = i;
+                i += display;
+            } else {
+                i += display && s[math + 1] == '$';
+                t->partner[math] = i;
+                t->partner[i] = math;
+                math = -1;
+            }
+        } else if (s[i] == '\n') {
+            gint next = i + 1;
+            while (next < to && is_blank (s[next])) ++next;
+            if (next < to && s[next] == '\n') math = -1; // no formula goes on
+        }
+    }
+    g_array_free (open, TRUE);
+}
+
+static gboolean is_space (gunichar c) {
+    return is_blank (c) || c == '\n';
+}
+
+/*Whether offset i is between the characters of a command.*/
+static gboolean in_command (const GuTexText* t, gint i) {
+    return i < t->to && t->command[i] >= 0 && t->command[i] != i;
+}
+
+/*The backslash of the \name or \name* that ends at offset i, or -1.*/
+static gint name_before (const GuTexText* t, gint i) {
+    if (i > t->from && t->text[i - 1] == '*') --i;
+    return i > t->from && is_letter (t->text[i - 1]) ? t->command[i - 1] : -1;
+}
+
+/*Whether a brace group begins at i.*/
+static gboolean group_at (const GuTexText* t, gint i) {
+    return i < t->to && t->text[i] == '{' && t->partner[i] >= 0;
+}
+
+/*Skip the blanks that LaTeX allows between a command, which ends at i, and its
+argument. Return i if no argument follows.*/
+static gint skip_to_argument (const GuTexText* t, gint i) {
+    gint k = i;
+    while (k < t->to && is_blank (t->text[k])) ++k;
+    return group_at (t, k) ? k : i;
+}
+
+/*Whether i is between a command and its argument, or between two arguments.*/
+static gboolean before_argument (const GuTexText* t, gint i) {
+    gint k = i;
+    while (k > t->from && is_blank (t->text[k - 1])) --k;
+    return group_at (t, i) && i > t->from
+        && (name_before (t, k) >= 0 || t->text[i - 1] == ']'
+            || (t->text[i - 1] == '}' && t->partner[i - 1] >= 0));
+}
+
+/*The end of the [option] that begins at i, or i if none does.*/
+static gint skip_brackets (const GuTexText* t, gint i) {
+    gint k = i;
+
+    if (i >= t->to || t->text[i] != '[') return i;
+    while (++k < t->to && t->text[k] != '\n') {
+        if (group_at (t, k)) k = t->partner[k];
+        else if (t->text[k] == ']') return k + 1;
+    }
+    return i;
+}
+
+/*The backslash of the command that the group opening at i is the first argument
+of, or -1.*/
+static gint group_command (const GuTexText* t, gint i) {
+    while (i > t->from && is_blank (t->text[i - 1])
+            && t->command[i - 1] < 0) --i;
+    return i > t->from ? t->command[i - 1] : -1;
+}
+
+/*If the group that opens at i is the argument of a style command, return TRUE
+and that command's style.*/
+static gboolean group_style (const GuTexText* t, gint i, GuTextStyle* style) {
+    gint name = group_command (t, i);
+
+    if (name < 0) return FALSE;
+    for (guint k = 0; k < G_N_ELEMENTS (style_commands); ++k) {
+        if (!command_is (t, name, style_commands[k].name)) continue;
+        *style = style_commands[k].style;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/*Whether the piece has text that no group of style in it holds. With
+TEXTSTYLE_NONE, whether it has any text. Spaces, comments, braces and the
+commands of styles are not text.*/
+static gboolean piece_has_text (const GuTexText* t, GuTextStyle style,
+        const GuPiece* p) {
+    for (gint i = p->start; i < p->end; ++i) {
+        GuTextStyle found;
+        gint open = t->command[i] == i
+            ? skip_to_argument (t, command_end (t, i)) : i;
+
+        if (group_at (t, open) && group_style (t, open, &found)) {
+            i = found == style ? t->partner[open] : open;
+        } else if (!is_space (t->text[i]) && t->comment[i] < 0
+                && (t->partner[i] < 0 || t->text[i] == '$')) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/*Leave spaces and comments at both ends out of the piece: a brace put after a
+comment would be part of it.*/
+static void piece_trim (const GuTexText* t, GuPiece* p) {
+    while (p->start < p->end && (is_space (t->text[p->start])
+                || t->comment[p->start] >= 0)) ++p->start;
+    while (p->start < p->end && !in_command (t, p->end - 1)
+            && (is_space (t->text[p->end - 1])
+                || t->comment[p->end - 1] >= 0)) --p->end;
+}
+
+/*Narrow a piece that is exactly {...}, or another style's \emph{...}, to what
+is inside.*/
+static void piece_narrow (const GuTexText* t, GuTextStyle style, GuPiece* p) {
+    for (;;) {
+        GuTextStyle other;
+        gint open = p->start;
+
+        if (open < p->end && t->command[open] == open)
+            open = skip_to_argument (t, command_end (t, open));
+        if (open >= p->end || !group_at (t, open)
+                || t->partner[open] != p->end - 1) return;
+        if (open > p->start
+                && (!group_style (t, open, &other) || other == style)) return;
+        p->start = open + 1;
+        --p->end;
+    }
+}
+
+/*Collect in groups the braces of the style commands around the piece, from the
+innermost to the outermost of style. Return FALSE, and no groups, if none is of
+style. A group of another kind, such as a footnote's, ends the search.*/
+static gboolean find_groups (const GuTexText* t, GuTextStyle style,
+        const GuPiece* p, GArray* groups) {
+    guint wanted = 0;
+
+    g_array_set_size (groups, 0);
+    for (gint i = p->start - 1; i >= t->from; --i) {
+        GuTextStyle found;
+
+        if (t->partner[i] < 0) continue;
+        if (t->partner[i] < i) {
+            i = t->partner[i];
+        } else if (t->partner[i] >= p->end) {
+            if (!group_style (t, i, &found)) break;
+            g_array_append_val (groups, i);
+            if (found == style) wanted = groups->len;
+        }
+    }
+    g_array_set_size (groups, wanted);
+    return wanted > 0;
+}
+
+/*End a piece at end and begin the next one at next.*/
+static void add_piece (const GuTexText* t, GArray* pieces, GuPiece* p,
+        gint end, gint next) {
+    p->end = end;
+    piece_trim (t, p);
+    if (piece_has_text (t, TEXTSTYLE_NONE, p)) g_array_append_val (pieces, *p);
+    p->start = next;
+}
+
+/*The \end that closes the environment whose \begin is at i, or -1.*/
+static gint environment_end (const GuTexText* t, gint i, gint limit) {
+    gint name = command_end (t, i);
+    gint length = group_at (t, name) ? t->partner[name] - name + 1 : 0;
+
+    for (++i; length && i < limit; ++i)
+        if (t->command[i] == i && command_is (t, i, "end")
+                && i + 4 + length <= limit
+                && !memcmp (t->text + i + 4, t->text + name,
+                            length * sizeof (gunichar))) return i;
+    return -1;
+}
+
+static gboolean environment_is (const GuTexText* t, gint i,
+        const gchar* const* names) {
+    i = command_end (t, i);
+    if (!group_at (t, i)) return FALSE;
+    for (; *names; ++names) {
+        gint k = i + 1;
+        const gchar* c = *names;
+        while (*c && t->text[k] == (guchar) *c) ++k, ++c;
+        if (!*c && (t->text[k] == '}'
+                    || (t->text[k] == '*' && t->text[k + 1] == '}')))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/*Divide start..end into pieces that a style command can hold: LaTeX allows no
+empty line, \item or table cell's end in its argument, and the braces in it must
+be paired. Displayed formulas and program listings are left out.*/
+static GArray* find_pieces (const GuTexText* t, gint start, gint end) {
+    static const gchar* const document[] = { "document", NULL };
+    GArray* pieces = g_array_new (FALSE, FALSE, sizeof (GuPiece));
+    GuPiece p = { start, end };
+    gint i = start;
+
+    while (i < end) {
+        const gunichar c = t->text[i];
+        gint next = i + 1;
+
+        if (t->comment[i] >= 0) {
+            i = next;
+        } else if (c == '\n') {
+            while (next < end && is_blank (t->text[next])) ++next;
+            if (next < end && t->text[next] == '\n')
+                add_piece (t, pieces, &p, i, next);
+            i = next;
+        } else if (c == '&') {
+            add_piece (t, pieces, &p, i, next);
+            i = next;
+        } else if (c == '$' && t->partner[i] >= 0) {
+            if (t->partner[i] < i) { // the selection began in this formula
+                g_array_set_size (pieces, 0);
+                p.start = i = next;
+            } else if (t->partner[i] >= end) {
+                add_piece (t, pieces, &p, i, end);
+                i = end;
+            } else {
+                next = t->partner[i] + 1;
+                if (t->text[i + 1] == '$') add_piece (t, pieces, &p, i, next);
+                i = next;
+            }
+        } else if (c == '}' && t->partner[i] >= 0 && t->partner[i] < start) {
+            while (group_at (t, next) && t->partner[next] < end)
+                next = t->partner[next] + 1; // the command's other arguments
+            if (group_at (t, next)) ++next;
+            add_piece (t, pieces, &p, i, next);
+            i = next;
+        } else if (group_at (t, i) && (t->partner[i] >= end
+                    || (i == start && before_argument (t, i)))) {
+            add_piece (t, pieces, &p, i, next);
+            if (t->partner[i] < end) { // the argument of a command before start
+                add_piece (t, pieces, &p, t->partner[i], t->partner[i] + 1);
+                next = p.start;
+            }
+            i = next;
+        } else if (group_at (t, i)) {
+            i = t->partner[i] + 1;
+        } else if (t->command[i] != i) {
+            i = next;
+        } else if (command_is (t, i, "begin") || command_is (t, i, "end")) {
+            gboolean begins = command_is (t, i, "begin");
+            gboolean opaque = environment_is (t, i, style_opaque);
+
+            if (environment_is (t, i, document)) {
+                if (begins) g_array_set_size (pieces, 0); // the preamble
+                else end = i;
+            } else if (opaque && !begins) {
+                g_array_set_size (pieces, 0);
+                p.start = i;
+            }
+            if (begins && opaque) {
+                next = environment_end (t, i, end);
+                if (next < 0) end = i;
+                else next = command_end (t, next);
+            } else {
+                next = command_end (t, i);
+            }
+            if (end == i) break;
+            for (gint k = -1; k != next;) {
+                k = next;
+                next = skip_brackets (t, next);
+                if (group_at (t, next)) next = t->partner[next] + 1;
+            }
+            if (begins && environment_is (t, i, document)) p.start = i;
+            add_piece (t, pieces, &p, i, next);
+            i = next;
+        } else if (t->text[next] == '[' || t->text[next] == ']') { // \[ and \]
+            if (t->text[next] == ']') {
+                g_array_set_size (pieces, 0);
+                p.start = i;
+            } else {
+                while (++next < end && !(t->command[next] == next
+                            && t->text[next + 1] == ']'));
+            }
+            next = MIN (next + 2, end);
+            add_piece (t, pieces, &p, i, next);
+            i = next;
+        } else if (command_in (t, i, style_breaks)
+                || t->text[next] == '\\') {
+            next = command_end (t, i);
+            if (t->text[i + 1] == '\\' && t->text[next] == '*') ++next;
+            if (!command_is (t, i, "verb")) next = skip_brackets (t, next);
+            add_piece (t, pieces, &p, i, next);
+            i = next;
+        } else { // a command that stays whole, unless start..end cuts it
+            gboolean holds = command_in (t, i, style_holders);
+            gint last = -1; // the argument that begins last
+
+            next = command_end (t, i);
+            if (next < t->to && t->text[next] == '*') ++next;
+            next = skip_to_argument (t, next);
+            for (gint k = -1; k != next && next < end;) {
+                k = next;
+                next = skip_brackets (t, next);
+                if (!group_at (t, next)) continue;
+                last = next;
+                if (t->partner[next] >= end) break;
+                next = t->partner[next] + 1;
+            }
+            if (next >= end && before_argument (t, next)) last = next;
+            if (last >= 0 && (holds || last == next)) {
+                add_piece (t, pieces, &p, i, MIN (last + 1, end));
+                if (last != next)
+                    add_piece (t, pieces, &p, t->partner[last], next);
+                else next = last + 1;
+            }
+            i = next;
+        }
+    }
+    add_piece (t, pieces, &p, end, end);
+    return pieces;
+}
+
+static void add_edit (GArray* edits, gint at, gint length, gchar* text) {
+    GuEdit edit = { at, length, text };
+    g_array_append_val (edits, edit);
+}
+
+static void edit_clear (gpointer edit) {
+    g_free (((GuEdit*) edit)->text);
+}
+
+/*Take the commands of style away inside the piece.*/
+static void clear_inside (const GuTexText* t, GuTextStyle style,
+        const GuPiece* p, GArray* edits) {
+    for (gint i = p->start; i < p->end; ++i) {
+        gint open = t->text[i] == '}' ? t->partner[i] : i;
+        GuTextStyle found;
+
+        if (open < 0 || !group_at (t, open) || !group_style (t, open, &found)
+                || found != style) continue;
+        if (open == i)
+            add_edit (edits, group_command (t, i), i + 1 - group_command (t, i),
+                      NULL);
+        else
+            add_edit (edits, i, 1, NULL);
+    }
+}
+
+static void piece_turn_on (const GuTexText* t, GuTextStyle style,
+        const GuPiece* p, GArray* edits) {
+    guint k = 0;
+
+    while (style_commands[k].style != style) ++k;
+    add_edit (edits, p->start, 0,
+              g_strdup_printf ("\\%s{", style_commands[k].name));
+    clear_inside (t, style, p, edits);
+    add_edit (edits, p->end, 0, g_strdup ("}"));
+}
+
+static gboolean only_spaces (const GuTexText* t, gint start, gint end) {
+    while (start < end && is_space (t->text[start])) ++start;
+    return start == end;
+}
+
+/*Take the piece out of the groups of style around it and in it. All of groups,
+which find_groups() filled, end before the piece and begin again after it, and
+those of other styles also go around the piece. A group that would be left with
+nothing, or with spaces, is taken away instead; around a cursor, which has an
+empty piece, spaces count, since they may have just been typed.*/
+static void piece_turn_off (const GuTexText* t, GuTextStyle style,
+        const GuPiece* p, const GArray* groups, GArray* edits) {
+    GString* before = g_string_new (NULL);
+    GString* after = g_string_new (NULL);
+    GString* again = g_string_new (NULL);
+    gboolean cursor = p->start == p->end;
+    gint start = p->start, end = p->end; // of the groups taken away
+    guint first = edits->len;
+    GArray* closing = g_array_new (FALSE, FALSE, sizeof (gint));
+
+    for (guint i = 0; i < groups->len; ++i) {
+        gint open = g_array_index (groups, gint, i);
+        gint close = t->partner[open];
+        gint name = group_command (t, open);
+        GuTextStyle found;
+        gchar* command = g_ucs4_to_utf8 (t->text + name, open + 1 - name,
+                                         NULL, NULL, NULL);
+
+        if (start == open + 1
+                || (!cursor && only_spaces (t, open + 1, start))) {
+            GuEdit edit = { name, open + 1 - name, NULL };
+            g_array_insert_val (edits, first, edit); // outer groups come first
+            start = name;
+        } else {
+            g_string_insert_c (before, 0, '}');
+        }
+        if (end == close || (!cursor && only_spaces (t, end, close))) {
+            g_array_append_val (closing, close);
+            end = close + 1;
+        } else {
+            g_string_prepend (again, command);
+        }
+        if (group_style (t, open, &found) && found != style) {
+            g_string_append_c (after, '}');
+            g_string_insert (before, strspn (before->str, "}"), command);
+        }
+        g_free (command);
+    }
+    g_string_append (after, again->str);
+    g_string_free (again, TRUE);
+    add_edit (edits, p->start, 0, g_string_free (before, FALSE));
+    clear_inside (t, style, p, edits);
+    add_edit (edits, p->end, 0, g_string_free (after, FALSE));
+    for (guint i = 0; i < closing->len; ++i)
+        add_edit (edits, g_array_index (closing, gint, i), 1, NULL);
+    g_array_free (closing, TRUE);
+}
+
+/*A line that held only what the edits delete would be left empty, which begins
+a new paragraph. Delete its line break too.*/
+static void delete_emptied_lines (const GuTexText* t, GArray* edits) {
+    for (guint i = 0; i < edits->len; ++i) {
+        GuEdit* edit = &g_array_index (edits, GuEdit, i);
+        gint start = edit->at + edit->length, end = start;
+        guint k = i + 1; // how many edits are left to look at, from the last
+
+        while (end < t->to && is_blank (t->text[end]))
+            ++end;
+        if (end >= t->to || t->text[end] != '\n') continue;
+        if (k < edits->len && g_array_index (edits, GuEdit, k).at <= end)
+            continue;
+        for (;;) {
+            const GuEdit* last = k ? &g_array_index (edits, GuEdit, k - 1) : NULL;
+
+            if (last && last->at + last->length == start) {
+                if (last->text && *last->text) break;
+                start = last->at;
+                --k;
+            } else if (!start || t->text[start - 1] == '\n') {
+                edit->length = end + 1 - edit->at;
+                break;
+            } else if (is_blank (t->text[start - 1])) {
+                --start;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+/*Whether every brace of start..end pairs with one in it.*/
+static gboolean is_balanced (const GuTexText* t, gint start, gint end) {
+    for (gint i = start; i < end; ++i)
+        if (t->partner[i] >= 0
+                && (t->partner[i] < start || t->partner[i] >= end))
+            return FALSE;
+    return TRUE;
+}
+
+/*Whether all text of the piece is in style. groups gets the groups around it.*/
+static gboolean piece_is_on (const GuTexText* t, GuTextStyle style,
+        const GuPiece* p, GArray* groups) {
+    return find_groups (t, style, p, groups)
+        || (p->start < p->end && !piece_has_text (t, style, p));
+}
+
+/*Turn a style on or off, as Word does.
+
+With a selection, the style is turned off if all of the selection has it, and on
+otherwise. The same text stays selected, so that the key pressed again undoes the
+change. Without one, a cursor inside a word acts on that word. Elsewhere the
+style begins or ends for what is typed next: the cursor goes into an empty
+\textbf{}, or past the brace that ends one.
+
+A selection may take in several paragraphs, list items or table cells and may
+begin or end in the middle of a group; each part gets a command of its own. In a
+comment, only its own text counts. One Undo reverts the change.*/
+void editor_toggle_textstyle (GuEditor* ec, GuTextStyle style) {
+    GtkTextIter start, end, insert;
+    GtkTextMark *from = NULL, *to = NULL;
+    GuTexText text = { NULL };
+    GuTexText* t = &text;
+    GuPiece p;
+    GArray *pieces = NULL, *edits = NULL;
+    GArray* groups = g_array_new (FALSE, FALSE, sizeof (gint));
+    gboolean selected, backwards, on = TRUE;
+    gchar* slice = NULL;
+    glong length = 0;
+    gint cursor = -1; // where it goes if nothing is selected and no word acted on
+
+    selected = gtk_text_buffer_get_selection_bounds (ec_buffer, &start, &end);
+    gtk_text_buffer_get_iter_at_mark (ec_buffer, &insert,
+            gtk_text_buffer_get_insert (ec_buffer));
+    backwards = selected && gtk_text_iter_equal (&insert, &start);
+    if (!selected && gtk_text_iter_inside_word (&insert)
+            && !gtk_text_iter_starts_word (&insert)) {
+        gtk_text_iter_backward_word_start (&start);
+        gtk_text_iter_forward_word_end (&end);
+    }
+    p.start = gtk_text_iter_get_offset (&start);
+    p.end = gtk_text_iter_get_offset (&end);
+
+    /*A slice, unlike a text, has a character for every offset.*/
+    gtk_text_buffer_get_bounds (ec_buffer, &start, &end);
+    slice = gtk_text_buffer_get_slice (ec_buffer, &start, &end, TRUE);
+    t->text = g_utf8_to_ucs4_fast (slice, -1, &length);
+    g_free (slice);
+    t->partner = g_new (gint, length + 1);
+    t->command = g_new (gint, length + 1);
+    t->comment = g_new (gint, length + 1);
+    tex_text_scan (t, 0, length, FALSE);
+    if (p.start > 0 && t->comment[p.start - 1] >= 0) {
+        gint first = t->comment[p.start - 1], last = first;
+        while (last < length && t->comment[last] == first) ++last;
+        if (p.end <= last) tex_text_scan (t, first + 1, last, TRUE);
+    }
+
+    /*An accent, such as \", takes the letter after it as its argument.*/
+    if (p.start < p.end && p.start - 2 >= t->from
+            && t->command[p.start - 1] == p.start - 2
+            && t->text[p.start - 1] < 128
+            && strchr ("\"'`^~=.", t->text[p.start - 1])) p.start -= 2;
+
+    if (selected) {
+        while (in_command (t, p.start)) --p.start;
+        while (in_command (t, p.end)) ++p.end;
+        pieces = find_pieces (t, p.start, p.end);
+    } else {
+        gint at = gtk_text_iter_get_offset (&insert);
+        if (in_command (t, at) || before_argument (t, at)) goto cleanup;
+        if (p.start == p.end) cursor = at;
+        pieces = g_array_new (FALSE, FALSE, sizeof (GuPiece));
+        g_array_append_val (pieces, p);
+    }
+    if (!pieces->len) goto cleanup;
+
+    for (guint i = 0; i < pieces->len; ++i) {
+        GuPiece* piece = &g_array_index (pieces, GuPiece, i);
+        piece_narrow (t, style, piece);
+        if (!piece_is_on (t, style, piece, groups)) on = FALSE;
+    }
+    p.start = g_array_index (pieces, GuPiece, 0).start;
+    p.end = g_array_index (pieces, GuPiece, pieces->len - 1).end;
+    if (on && pieces->len > 1 && is_balanced (t, p.start, p.end)
+            && find_groups (t, style, &p, groups)) {
+        /*One group holds all of them, such as \textbf{a \\ b}.*/
+        g_array_set_size (pieces, 0);
+        g_array_append_val (pieces, p);
+    }
+
+    edits = g_array_new (FALSE, FALSE, sizeof (GuEdit));
+    g_array_set_clear_func (edits, edit_clear);
+    for (guint i = 0; i < pieces->len; ++i) {
+        const GuPiece* piece = &g_array_index (pieces, GuPiece, i);
+        gboolean piece_on = piece_is_on (t, style, piece, groups);
+
+        if (on) piece_turn_off (t, style, piece, groups, edits);
+        else if (!piece_on) piece_turn_on (t, style, piece, edits);
+    }
+    if (cursor < 0) delete_emptied_lines (t, edits);
+
+    /*Text that an input method is still composing belongs to the old place.*/
+    gtk_text_view_reset_im_context (ec_view);
+    if (cursor >= 0) {
+        const GuEdit* edit = &g_array_index (edits, GuEdit, 0);
+        if (edits->len == 3 && STR_EQU (edit[0].text, "}")) {
+            /*The third deletes the brace after the cursor, as the first puts one
+            before it: the cursor goes past the brace, and the text stays.*/
+            gtk_text_buffer_get_iter_at_offset (ec_buffer, &insert, cursor + 1);
+            gtk_text_buffer_place_cursor (ec_buffer, &insert);
+            goto scroll;
+        }
+        /*The first edit with a text is the one before the cursor.*/
+        for (; !edit->text; ++edit) cursor -= edit->length;
+        cursor += g_utf8_strlen (edit->text, -1);
+    } else if (selected) {
+        gtk_text_buffer_get_iter_at_offset (ec_buffer, &start, p.start);
+        gtk_text_buffer_get_iter_at_offset (ec_buffer, &end, p.end);
+        from = gtk_text_buffer_create_mark (ec_buffer, NULL, &start, FALSE);
+        to = gtk_text_buffer_create_mark (ec_buffer, NULL, &end, TRUE);
+    }
+
+    gtk_text_buffer_begin_user_action (ec_buffer);
+    for (guint i = edits->len; i-- > 0;) { // from the end, so that offsets hold
+        const GuEdit* edit = &g_array_index (edits, GuEdit, i);
+        gtk_text_buffer_get_iter_at_offset (ec_buffer, &start, edit->at);
+        gtk_text_buffer_get_iter_at_offset (ec_buffer, &end,
+                edit->at + edit->length);
+        gtk_text_buffer_delete (ec_buffer, &start, &end);
+        if (edit->text) gtk_text_buffer_insert (ec_buffer, &start, edit->text, -1);
+    }
+    gtk_text_buffer_end_user_action (ec_buffer);
+
+    if (cursor >= 0) {
+        gtk_text_buffer_get_iter_at_offset (ec_buffer, &insert, cursor);
+        gtk_text_buffer_place_cursor (ec_buffer, &insert);
+    } else if (selected) {
+        gtk_text_buffer_get_iter_at_mark (ec_buffer, &start, from);
+        gtk_text_buffer_get_iter_at_mark (ec_buffer, &end, to);
+        if (backwards) gtk_text_buffer_select_range (ec_buffer, &start, &end);
+        else gtk_text_buffer_select_range (ec_buffer, &end, &start);
+        gtk_text_buffer_delete_mark (ec_buffer, from);
+        gtk_text_buffer_delete_mark (ec_buffer, to);
+    }
+scroll:
+    gtk_text_view_scroll_mark_onscreen (ec_view,
+            gtk_text_buffer_get_insert (ec_buffer));
+
+cleanup:
+    if (edits) g_array_free (edits, TRUE);
+    if (pieces) g_array_free (pieces, TRUE);
+    g_array_free (groups, TRUE);
+    g_free (t->text);
+    g_free (t->partner);
+    g_free (t->command);
+    g_free (t->comment);
 }
 
 /*Set iter to the first character of line that is not a space or tab, or to the line's end if there is none.*/
@@ -828,6 +1571,8 @@ void editor_delete_line (GuEditor* ec) {
                 gtk_text_iter_forward_to_line_end (&start);
         }
     }
+    if (gtk_text_iter_equal (&start, &end)) return; // an empty document
+
     /*Text that an input method is still composing belongs to the old place.*/
     gtk_text_view_reset_im_context (ec_view);
     cursor = start;

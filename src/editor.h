@@ -89,10 +89,18 @@ struct _GuEditor {
     gboolean sync_to_last_edit;
 };
 
+typedef enum {
+    TEXTSTYLE_NONE,      // no style; not for editor_toggle_textstyle()
+    TEXTSTYLE_BOLD,      // \textbf
+    TEXTSTYLE_ITALIC,    // \emph, and \textit when turning off
+    TEXTSTYLE_UNDERLINE  // \underline, and \uline when turning off
+} GuTextStyle;
+
 GuEditor* editor_new (GuMotion* mc);
 void editor_fileinfo_update (GuEditor* ec, const gchar* filename);
 void editor_fileinfo_cleanup (GuEditor* ec);
 gchar* editor_disk_checksum (const gchar* data, gsize length);
+guint editor_disk_wait (GFileMonitorEvent event);
 void editor_disk_stamp_set (GuEditor* ec, const gchar* seen);
 void editor_disk_stamp_update (GuEditor* ec);
 GuDiskState editor_disk_state (GuEditor* ec, gchar** seen);
@@ -106,6 +114,7 @@ gchar* editor_grab_buffer (GuEditor* ec);
 void editor_insert_package (GuEditor* ec, const gchar* package, const gchar* options);
 void editor_insert_bib (GuEditor* ec, const gchar* package);
 void editor_set_selection_textstyle (GuEditor* ec, const gchar* type);
+void editor_toggle_textstyle (GuEditor* ec, GuTextStyle style);
 void editor_toggle_comment (GuEditor* ec);
 void editor_delete_line (GuEditor* ec);
 void editor_apply_errortags (GuEditor* ec, gint* lines);

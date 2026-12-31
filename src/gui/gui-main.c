@@ -76,7 +76,7 @@ const gchar* insens_widgets_str[] = {
     "menu_snippets", "menu_edit", "menu_document", "menu_search",
     "menu_cleanup", "menu_page_layout", "menu_togglecomment",
     "tool_compile", "tool_docstat", "menu_gotoline", "menu_deleteline",
-    "menu_showpreview"
+    "menu_showpreview", "menu_bold", "menu_italic", "menu_underline"
 };
 
 static gboolean on_disk_check_idle (gpointer user);
@@ -838,19 +838,24 @@ void on_menu_bibupdate_activate (GtkWidget *widget, void * user) {
     biblio_compile_bibliography (gummi->biblio, g_active_editor);
 }
 
+/*These three serve the toolbar and the Edit menu, whose items are insensitive
+without a tab; the check covers a call that bypasses that.*/
 G_MODULE_EXPORT
 void on_tool_textstyle_bold_activate (GtkWidget* widget, void* user) {
-    editor_set_selection_textstyle (g_active_editor, "tool_bold");
+    if (g_active_editor)
+        editor_toggle_textstyle (g_active_editor, TEXTSTYLE_BOLD);
 }
 
 G_MODULE_EXPORT
 void on_tool_textstyle_italic_activate (GtkWidget* widget, void* user) {
-    editor_set_selection_textstyle (g_active_editor, "tool_italic");
+    if (g_active_editor)
+        editor_toggle_textstyle (g_active_editor, TEXTSTYLE_ITALIC);
 }
 
 G_MODULE_EXPORT
 void on_tool_textstyle_underline_activate (GtkWidget* widget, void* user) {
-    editor_set_selection_textstyle (g_active_editor, "tool_unline");
+    if (g_active_editor)
+        editor_toggle_textstyle (g_active_editor, TEXTSTYLE_UNDERLINE);
 }
 
 G_MODULE_EXPORT
